@@ -1,26 +1,27 @@
-Speak instead of typing, in any app. Everything happens on your phone: this app does not even have permission to use the internet.
+Speak instead of typing, in any app. Everything runs locally on your phone: SpeechDog does not even request permission to access the internet.
 
 VOICE INPUT EVERYWHERE
-• Tap the microphone in an app or on a website, speak, and the text is there
-• A voice keyboard with one big button for all other text fields
-• Works as the speech recognition service for other apps
+• Tap the microphone in an app or browser, speak, and insert text
+• Dedicated voice keyboard with a single button for any text field
+• Standard Android speech recognition service for other apps
+
+COLLIE IM VOICE NOTES
+• Works as the offline voice-note transcription companion for Collie IM
+• Runs speech recognition and audio decoding inside isolated Android processes
 
 LIVE SUBTITLES
-• See what is said in videos, podcasts and other audio, on top of any app
-• Move the subtitles where you want them
+• Real-time captions for videos, podcasts, and other audio on top of any app
+• Drag the subtitle overlay anywhere on screen
 
-RECORDINGS TO TEXT
-• Share a voice message, interview or lecture and get its text
-• Recordings that last for hours are fine
+AUDIO & VIDEO FILES TO TEXT
+• Share a voice message, interview, or lecture to transcribe it offline
+• Handles long recordings locally
 
-PRIVATE
+PRIVATE BY DESIGN
 • No internet permission, no account, no ads, no tracking
-• Recordings are never stored
-• Open source
+• Audio is never uploaded or stored
+• Open source (Apache-2.0)
 
-GOOD TO KNOW
-• The recommended speech model understands 25 European languages and recognizes by itself which one you speak
-• If your edition comes without a model, the app shows you at the first start how to add one
-• More models for more languages, or for translation into English, can be added from a file
-• Gboard and Samsung Keyboard only use their own voice input. With them, switch to the voice keyboard of this app.
-• Live subtitles need Android 10 or newer. Some apps do not let others hear their sound.
+MODELS
+• Supports Parakeet Ultra (25 European languages with automatic language detection) and other transcribe.cpp .gguf models
+• The F-Droid build ships without a bundled model and guides you to import one on first launch

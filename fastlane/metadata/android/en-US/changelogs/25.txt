@@ -1,0 +1,3 @@
+SpeechDog 1.0.1
+• Added SpeechDog Fastlane store metadata, branded icon, banner, and API 35 screenshots for F-Droid
+• Offline voice keyboard, live subtitles, file transcription, and isolated Collie IM voice-note transcription with zero internet permission
