@@ -13,6 +13,7 @@ import dev.notune.transcribe.models.ModelImport
 import dev.notune.transcribe.models.ModelStore
 import dev.notune.transcribe.models.SpeedTest
 import dev.notune.transcribe.settings.Settings
+import im.collie.speechdog.worker.IsolatedEngineClient
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 /** Holds the parts that all features share. */
 class App : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal val isolatedEngine by lazy { IsolatedEngineClient(this) }
     val settings by lazy { Settings(this) }
     val models by lazy { ModelStore(this) }
     val engine by lazy { Engine(this, models, settings, scope) }

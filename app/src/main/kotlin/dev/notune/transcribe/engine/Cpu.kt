@@ -21,7 +21,7 @@ internal object Cpu {
         Log.i("OfflineVoice", "transcribe.cpp ${Native.version()}, $module, $threads threads")
     }
 
-    private fun candidates(): Array<String> {
+    internal fun candidates(): Array<String> {
         val names = if (Build.SUPPORTED_64_BIT_ABIS.firstOrNull() == "x86_64") {
             listOf("haswell", "sse42")
         } else {
