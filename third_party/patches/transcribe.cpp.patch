@@ -13,6 +13,321 @@ index 74ddb51..a99ad6b 100644
      set(GGML_CPU_TAG_NAME ${tag_name})
      # other: OPENMP LLAMAFILE CPU_HBM
      if (GGML_SYSTEM_ARCH STREQUAL "x86")
+diff --git a/src/arch/canary/model.cpp b/src/arch/canary/model.cpp
+index 6fd050a..1c61496 100644
+--- a/src/arch/canary/model.cpp
++++ b/src/arch/canary/model.cpp
+@@ -19,6 +19,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -485,7 +486,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/canary_qwen/model.cpp b/src/arch/canary_qwen/model.cpp
+index a68f9be..630ef8f 100644
+--- a/src/arch/canary_qwen/model.cpp
++++ b/src/arch/canary_qwen/model.cpp
+@@ -33,6 +33,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -632,7 +633,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/cohere/model.cpp b/src/arch/cohere/model.cpp
+index a634e83..089355b 100644
+--- a/src/arch/cohere/model.cpp
++++ b/src/arch/cohere/model.cpp
+@@ -20,6 +20,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -573,7 +574,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
+index c4386b3..fc43a22 100644
+--- a/src/arch/cohere_v2/model.cpp
++++ b/src/arch/cohere_v2/model.cpp
+@@ -22,6 +22,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-env.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -426,7 +427,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params gp{};
+     gp.no_alloc              = true;
+     gp.ctx                   = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), gp);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), gp);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/ecapa_tdnn/model.cpp b/src/arch/ecapa_tdnn/model.cpp
+index 5330597..b69a0c7 100644
+--- a/src/arch/ecapa_tdnn/model.cpp
++++ b/src/arch/ecapa_tdnn/model.cpp
+@@ -12,6 +12,7 @@
+ #include "transcribe-batch-util.h"
+ #include "transcribe-debug.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -303,7 +304,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+         gguf_init_params init_params{};
+         init_params.no_alloc = true;
+         init_params.ctx      = &m->ctx_meta;
+-        guard.ctx            = gguf_init_from_file(loader.path().c_str(), init_params);
++        guard.ctx            = gguf_init_from_path(loader.path().c_str(), init_params);
+         if (guard.ctx == nullptr) {
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: failed to reopen \"%s\" for tensor data", kTag,
+                     loader.path().c_str());
+diff --git a/src/arch/funasr_nano/model.cpp b/src/arch/funasr_nano/model.cpp
+index 03020f1..c001997 100644
+--- a/src/arch/funasr_nano/model.cpp
++++ b/src/arch/funasr_nano/model.cpp
+@@ -18,6 +18,7 @@
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-kaldi-fbank.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -403,7 +404,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/gigaam/model.cpp b/src/arch/gigaam/model.cpp
+index ac6270a..a9e7dc0 100644
+--- a/src/arch/gigaam/model.cpp
++++ b/src/arch/gigaam/model.cpp
+@@ -17,6 +17,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-env.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -142,7 +143,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/granite/model.cpp b/src/arch/granite/model.cpp
+index f162bcd..49d4288 100644
+--- a/src/arch/granite/model.cpp
++++ b/src/arch/granite/model.cpp
+@@ -16,6 +16,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -403,7 +404,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/granite5_ctc/model.cpp b/src/arch/granite5_ctc/model.cpp
+index 914e499..69af28d 100644
+--- a/src/arch/granite5_ctc/model.cpp
++++ b/src/arch/granite5_ctc/model.cpp
+@@ -17,6 +17,7 @@
+ #include "transcribe-batch-util.h"
+ #include "transcribe-debug.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -204,7 +205,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/granite_nar/model.cpp b/src/arch/granite_nar/model.cpp
+index 7df29fe..3c93e0e 100644
+--- a/src/arch/granite_nar/model.cpp
++++ b/src/arch/granite_nar/model.cpp
+@@ -30,6 +30,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -323,7 +324,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/medasr/model.cpp b/src/arch/medasr/model.cpp
+index be75810..59b20d4 100644
+--- a/src/arch/medasr/model.cpp
++++ b/src/arch/medasr/model.cpp
+@@ -24,6 +24,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-env.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -172,7 +173,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/moonshine/model.cpp b/src/arch/moonshine/model.cpp
+index ad68c19..824485c 100644
+--- a/src/arch/moonshine/model.cpp
++++ b/src/arch/moonshine/model.cpp
+@@ -19,6 +19,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -241,7 +242,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/moonshine_streaming/model.cpp b/src/arch/moonshine_streaming/model.cpp
+index 1ae2a4e..eb16add 100644
+--- a/src/arch/moonshine_streaming/model.cpp
++++ b/src/arch/moonshine_streaming/model.cpp
+@@ -34,6 +34,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -272,7 +273,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/moss/model.cpp b/src/arch/moss/model.cpp
+index 5c0893e..d9a7690 100644
+--- a/src/arch/moss/model.cpp
++++ b/src/arch/moss/model.cpp
+@@ -21,6 +21,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -419,7 +420,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/nemotron3_diar/model.cpp b/src/arch/nemotron3_diar/model.cpp
+index 1984551..2d6b8bd 100644
+--- a/src/arch/nemotron3_diar/model.cpp
++++ b/src/arch/nemotron3_diar/model.cpp
+@@ -23,6 +23,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -590,7 +591,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
 diff --git a/src/arch/parakeet/model.cpp b/src/arch/parakeet/model.cpp
 index 6465575..f30e218 100644
 --- a/src/arch/parakeet/model.cpp
@@ -34,6 +349,69 @@ index 6465575..f30e218 100644
      if (gguf_data == nullptr) {
          // The first-stage open succeeded, so this is unexpected (file
          // changed between opens, or a permissions transition).
+diff --git a/src/arch/qwen3_asr/model.cpp b/src/arch/qwen3_asr/model.cpp
+index e3fdb65..0fcd424 100644
+--- a/src/arch/qwen3_asr/model.cpp
++++ b/src/arch/qwen3_asr/model.cpp
+@@ -15,6 +15,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -230,7 +231,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/sava/model.cpp b/src/arch/sava/model.cpp
+index 04456d8..b47d176 100644
+--- a/src/arch/sava/model.cpp
++++ b/src/arch/sava/model.cpp
+@@ -12,6 +12,7 @@
+ #include "transcribe-backend.h"
+ #include "transcribe-debug.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ 
+@@ -109,7 +110,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+         gguf_init_params init_params{};
+         init_params.no_alloc = true;
+         init_params.ctx      = &m->ctx_meta;
+-        guard.ctx            = gguf_init_from_file(loader.path().c_str(), init_params);
++        guard.ctx            = gguf_init_from_path(loader.path().c_str(), init_params);
+         if (guard.ctx == nullptr) {
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: failed to reopen \"%s\" for tensor data", kTag,
+                     loader.path().c_str());
+diff --git a/src/arch/sensevoice/model.cpp b/src/arch/sensevoice/model.cpp
+index db668ff..ea33596 100644
+--- a/src/arch/sensevoice/model.cpp
++++ b/src/arch/sensevoice/model.cpp
+@@ -19,6 +19,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-kaldi-fbank.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -133,7 +134,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
 diff --git a/src/arch/silero_vad/model.cpp b/src/arch/silero_vad/model.cpp
 index 9bbe3dd..517bb41 100644
 --- a/src/arch/silero_vad/model.cpp
@@ -55,6 +433,111 @@ index 9bbe3dd..517bb41 100644
          if (guard.ctx == nullptr) {
              log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: failed to reopen \"%s\" for tensor data", kTag,
                      loader.path().c_str());
+diff --git a/src/arch/smart_turn/model.cpp b/src/arch/smart_turn/model.cpp
+index db0c513..958be32 100644
+--- a/src/arch/smart_turn/model.cpp
++++ b/src/arch/smart_turn/model.cpp
+@@ -20,6 +20,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -233,7 +234,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+         gguf_init_params init_params{};
+         init_params.no_alloc = true;
+         init_params.ctx      = &m->ctx_meta;
+-        guard.ctx            = gguf_init_from_file(loader.path().c_str(), init_params);
++        guard.ctx            = gguf_init_from_path(loader.path().c_str(), init_params);
+         if (guard.ctx == nullptr) {
+             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: failed to reopen \"%s\" for tensor data", kTag,
+                     loader.path().c_str());
+diff --git a/src/arch/sortformer/model.cpp b/src/arch/sortformer/model.cpp
+index fc39342..376568e 100644
+--- a/src/arch/sortformer/model.cpp
++++ b/src/arch/sortformer/model.cpp
+@@ -19,6 +19,7 @@
+ #include "transcribe-debug.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -574,7 +575,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/voxtral/model.cpp b/src/arch/voxtral/model.cpp
+index b094e0d..4b916c2 100644
+--- a/src/arch/voxtral/model.cpp
++++ b/src/arch/voxtral/model.cpp
+@@ -23,6 +23,7 @@
+ #include "transcribe-decode-budget.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -488,7 +489,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/voxtral_realtime/model.cpp b/src/arch/voxtral_realtime/model.cpp
+index e682753..27862ca 100644
+--- a/src/arch/voxtral_realtime/model.cpp
++++ b/src/arch/voxtral_realtime/model.cpp
+@@ -19,6 +19,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-mel.h"
+@@ -247,7 +248,7 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     gguf_init_params init_params{};
+     init_params.no_alloc     = true;
+     init_params.ctx          = &m->ctx_meta;
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
+diff --git a/src/arch/whisper/model.cpp b/src/arch/whisper/model.cpp
+index bed60de..f2a41b6 100644
+--- a/src/arch/whisper/model.cpp
++++ b/src/arch/whisper/model.cpp
+@@ -17,6 +17,7 @@
+ #include "transcribe-env.h"
+ #include "transcribe-flash-policy.h"
+ #include "transcribe-load-common.h"
++#include "transcribe-file-range.h"
+ #include "transcribe-loader.h"
+ #include "transcribe-log.h"
+ #include "transcribe-meta.h"
+@@ -514,7 +515,7 @@ transcribe_status whisper_load_weights(Loader &                             load
+     init_params.no_alloc = true;
+     init_params.ctx      = &m->ctx_meta;
+ 
+-    gguf_context * gguf_data = gguf_init_from_file(loader.path().c_str(), init_params);
++    gguf_context * gguf_data = gguf_init_from_path(loader.path().c_str(), init_params);
+     if (gguf_data == nullptr) {
+         return TRANSCRIBE_ERR_GGUF;
+     }
 diff --git a/src/transcribe-file-range.h b/src/transcribe-file-range.h
 new file mode 100644
 index 0000000..e3899cf
