@@ -45,6 +45,8 @@ open class RecognizerService : RecognitionService() {
         dictation = null
 
         val external = externalAudio(intent)
+        // Android otherwise refuses the caller's own audio, as it checks the microphone permission of this service.
+        val asCaller = contextFor(callback)
         val error = when {
             external == null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
@@ -55,12 +57,8 @@ open class RecognizerService : RecognitionService() {
             tell { callback.error(error) }
             return
         }
-        val options = Dictation.Options(
-            stopAfterSilence = silence(intent),
-            giveUpAfter = GIVE_UP_SECONDS,
-            languageHint = intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE),
-        )
-        val started = app.dictations.start(external ?: app.dictations.microphone(contextFor(callback)), options)
+        val options = optionsFor(intent, external != null)
+        val started = app.dictations.start(external ?: app.dictations.microphone(asCaller), options)
         dictation = started
         reporting = scope.launch { report(started, callback, intent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)) }
     }
@@ -177,6 +175,17 @@ open class RecognizerService : RecognitionService() {
             Problem.NO_MODEL -> noModelError()
             Problem.MODEL, Problem.RECOGNITION -> SpeechRecognizer.ERROR_SERVER
         }
+
+        /**
+         * Supplied audio ends when the caller closes its descriptor or calls stopListening,
+         * never on a pause inside the recording.
+         */
+        internal fun optionsFor(intent: Intent, external: Boolean): Dictation.Options =
+            Dictation.Options(
+                stopAfterSilence = if (external) null else silence(intent),
+                giveUpAfter = if (external) null else GIVE_UP_SECONDS,
+                languageHint = intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE),
+            )
 
         /** Apps may ask for a longer or shorter pause. Some pass a number, some a text. */
         internal fun silence(intent: Intent): Float {
