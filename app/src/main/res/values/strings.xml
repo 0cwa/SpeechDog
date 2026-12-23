@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Offline Voice Input</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Voice keyboard (offline)</string>
     <string name="file_share_label">Turn into text</string>
     <string name="ok">OK</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">The model is what understands speech. You download it once in the browser; after that everything works offline.</string>
     <string name="add_model">Add model</string>
     <string name="step_default">Make it your voice input</string>
-    <string name="step_default_text">Android will ask which app to use. Choose “Offline Voice Input” and “Always”.</string>
+    <string name="step_default_text">Android will ask which app to use. Choose “SpeechDog” and “Always”.</string>
     <string name="step_default_other">At the moment, %1$s answers when an app asks for speech. Open its app info, go to “Open by default” and clear its defaults. Then come back here.</string>
     <string name="open_app_info">Open %1$s info</string>
     <string name="choose_app">Choose</string>

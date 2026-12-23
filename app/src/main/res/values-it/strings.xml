@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Input vocale offline</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Tastiera vocale (offline)</string>
     <string name="file_share_label">Converti in testo</string>
     <string name="ok">OK</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">Il modello è ciò che capisce il parlato. Lo scarichi una volta nel browser, poi tutto funziona offline.</string>
     <string name="add_model">Aggiungi modello</string>
     <string name="step_default">Usala come input vocale</string>
-    <string name="step_default_text">Android chiederà quale app usare. Scegli “Input vocale offline” e “Sempre”.</string>
+    <string name="step_default_text">Android chiederà quale app usare. Scegli “SpeechDog” e “Sempre”.</string>
     <string name="step_default_other">Al momento risponde %1$s quando un’app chiede la voce. Apri le sue informazioni, vai su “Apri per impostazione predefinita” e cancella le preferenze. Poi torna qui.</string>
     <string name="open_app_info">Informazioni su %1$s</string>
     <string name="choose_app">Scegli</string>

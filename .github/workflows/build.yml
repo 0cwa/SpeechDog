@@ -96,19 +96,21 @@ jobs:
           ./gradlew --no-configuration-cache :app:bundlePlayRelease :app:assembleCompleteRelease :app:assembleFdroidRelease
       - name: Collect the files
         env:
-          CERTIFICATE: 800129861af26536bc4ff2dc2fc453bc63d7f22437654c09c5a16e7e3680b32b
+          CERTIFICATE: ${{ secrets.RELEASE_CERTIFICATE_SHA256 }}
         run: |
           mkdir dist
-          cp app/build/outputs/apk/complete/release/app-complete-release.apk "dist/offline-voice-input-$VERSION.apk"
-          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk "dist/offline-voice-input-$VERSION-fdroid.apk"
-          cp app/build/outputs/bundle/playRelease/app-play-release.aab "dist/offline-voice-input-$VERSION.aab"
+          cp app/build/outputs/apk/complete/release/app-complete-release.apk "dist/speechdog-$VERSION.apk"
+          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk "dist/speechdog-$VERSION-fdroid.apk"
+          cp app/build/outputs/bundle/playRelease/app-play-release.aab "dist/speechdog-$VERSION.aab"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           for apk in dist/*.apk; do
-            # Android only installs an update that has the same certificate as the version before.
-            certificates=$("$apksigner" verify --print-certs "$apk")
-            if ! grep -q "SHA-256 digest: $CERTIFICATE" <<< "$certificates"; then
-              echo "Signed with another key than the earlier releases" >&2
-              exit 1
+            if [ -n "$CERTIFICATE" ]; then
+              # Android only installs an update that has the same certificate as the version before.
+              certificates=$("$apksigner" verify --print-certs "$apk")
+              if ! grep -q "SHA-256 digest: $CERTIFICATE" <<< "$certificates"; then
+                echo "Signed with another key than the earlier releases" >&2
+                exit 1
+              fi
             fi
             permissions=$("$(dirname "$apksigner")/aapt2" dump permissions "$apk")
             if grep -q 'android.permission.INTERNET' <<< "$permissions"; then

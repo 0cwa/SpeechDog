@@ -13,10 +13,10 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    ndkVersion = "28.2.13676358"
+    ndkVersion = providers.gradleProperty("ndkVersion").orElse("28.0.13004108").get()
 
     defaultConfig {
-        applicationId = "dev.notune.transcribe"
+        applicationId = "im.collie.speechdog"
         minSdk = 26
         targetSdk = 36
         versionCode = property("app.versionCode").toInt()
@@ -83,8 +83,14 @@ android {
         // Next to the released app on the same phone.
         debug {
             applicationIdSuffix = ".debug"
+            val debugClientSigner = providers.gradleProperty("speechDogDebugClientSignerSha256")
+                .orElse("")
+                .get()
+                .lowercase()
+            buildConfigField("String", "DEBUG_CLIENT_SIGNER_SHA256", "\"$debugClientSigner\"")
         }
         release {
+            buildConfigField("String", "DEBUG_CLIENT_SIGNER_SHA256", "\"\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -97,6 +103,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

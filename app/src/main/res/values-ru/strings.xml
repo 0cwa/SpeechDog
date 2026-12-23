@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Офлайн-голосовой ввод</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Голосовая клавиатура (офлайн)</string>
     <string name="file_share_label">Преобразовать в текст</string>
     <string name="ok">ОК</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">Модель понимает речь. Её нужно один раз скачать в браузере, дальше всё работает без интернета.</string>
     <string name="add_model">Добавить модель</string>
     <string name="step_default">Выберите для голосового ввода</string>
-    <string name="step_default_text">Android спросит, какое приложение использовать. Выберите «Офлайн-голосовой ввод» и «Всегда».</string>
+    <string name="step_default_text">Android спросит, какое приложение использовать. Выберите «SpeechDog» и «Всегда».</string>
     <string name="step_default_other">Сейчас на запросы речи отвечает %1$s. Откройте сведения о нём, выберите «Открывать по умолчанию» и сбросьте настройки. Затем вернитесь сюда.</string>
     <string name="open_app_info">Сведения о %1$s</string>
     <string name="choose_app">Выбрать</string>

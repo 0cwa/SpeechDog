@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Entrada de voz sin conexión</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Teclado de voz (sin conexión)</string>
     <string name="file_share_label">Convertir en texto</string>
     <string name="ok">Aceptar</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">El modelo es lo que entiende la voz. Lo descargas una vez en el navegador; después todo funciona sin conexión.</string>
     <string name="add_model">Añadir modelo</string>
     <string name="step_default">Úsala como entrada de voz</string>
-    <string name="step_default_text">Android te preguntará qué app usar. Elige «Entrada de voz sin conexión» y «Siempre».</string>
+    <string name="step_default_text">Android te preguntará qué app usar. Elige «SpeechDog» y «Siempre».</string>
     <string name="step_default_other">Ahora mismo responde %1$s cuando una app pide voz. Abre su información, entra en «Abrir de forma predeterminada» y borra los valores predeterminados. Después vuelve aquí.</string>
     <string name="open_app_info">Información de %1$s</string>
     <string name="choose_app">Elegir</string>
