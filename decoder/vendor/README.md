@@ -1,0 +1,1 @@
+The `symphonia-format-isomp4` directory is based on the crates.io 0.5.5 release, licensed under MPL-2.0. Local changes bound atom, descriptor, table and sample allocations; skip unused metadata; and reject edit lists and fragmented MP4. The crate is selected through Cargo's `[patch.crates-io]`. Changes are specific to the companion's 32 MiB compressed-input limit.

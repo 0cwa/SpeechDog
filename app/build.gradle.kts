@@ -13,22 +13,28 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    ndkVersion = "28.2.13676358"
+    ndkVersion = providers.gradleProperty("ndkVersion").orElse("28.0.13004108").get()
 
     defaultConfig {
-        applicationId = "dev.notune.transcribe"
-        minSdk = 26
+        applicationId = "im.collie.speechdog"
+        minSdk = 28
         targetSdk = 36
         versionCode = property("app.versionCode").toInt()
         versionName = property("app.versionName")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            val requestedAbis = providers.gradleProperty("speechDogAbis")
+                .orElse("arm64-v8a,x86_64")
+                .get()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            abiFilters += requestedAbis
         }
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_shared")
-                targets += "offlinevoice"
+                targets += listOf("offlinevoice", "speechdog_lock")
             }
         }
     }
@@ -63,6 +69,7 @@ android {
     // people choose another one for this app, and the app cannot load it later.
     bundle.language.enableSplit = false
     sourceSets.getByName("complete").assets.srcDir(modelAssets)
+    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/rustJniLibs").get().asFile)
 
     androidResources {
         noCompress += "gguf"
@@ -83,8 +90,17 @@ android {
         // Next to the released app on the same phone.
         debug {
             applicationIdSuffix = ".debug"
+            val debugClientSigner = providers.gradleProperty("speechDogDebugClientSignerSha256")
+                .orElse("")
+                .get()
+                .lowercase()
+            require(debugClientSigner.isEmpty() || Regex("^[0-9a-f]{64}$").matches(debugClientSigner)) {
+                "speechDogDebugClientSignerSha256 must be 64 lowercase hex characters"
+            }
+            buildConfigField("String", "DEBUG_CLIENT_SIGNER_SHA256", "\"$debugClientSigner\"")
         }
         release {
+            buildConfigField("String", "DEBUG_CLIENT_SIGNER_SHA256", "\"\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -97,6 +113,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -132,6 +149,32 @@ val checkModel = tasks.register("checkModel") {
     }
 }
 tasks.matching { it.name.matches(Regex("(merge|package)(Play|Complete).*Assets")) }.configureEach { dependsOn(checkModel) }
+
+val rustJniLibsDir = layout.buildDirectory.dir("generated/rustJniLibs")
+val requestedAbisProp = providers.gradleProperty("speechDogAbis").orElse("arm64-v8a,x86_64")
+val ndkVersionProp = providers.gradleProperty("ndkVersion").orElse("28.0.13004108")
+val buildRustDecoder = tasks.register<Exec>("buildRustDecoder") {
+    val decoderDir = rootProject.layout.projectDirectory.dir("decoder")
+    val outDir = rustJniLibsDir.get().asFile
+    val abis = requestedAbisProp.get().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    val ndkVer = ndkVersionProp.get()
+    val androidHome = providers.environmentVariable("ANDROID_HOME")
+        .orElse(providers.environmentVariable("ANDROID_SDK_ROOT"))
+        .orNull
+    val ndkHome = providers.environmentVariable("ANDROID_NDK_HOME").orNull
+        ?: androidHome?.let { "$it/ndk/$ndkVer" }
+    inputs.files(
+        decoderDir.file("Cargo.toml"),
+        decoderDir.file("Cargo.lock"),
+        decoderDir.file("build-android.sh"),
+        fileTree(decoderDir.dir("src")),
+        fileTree(decoderDir.dir("vendor")),
+    )
+    outputs.dir(outDir)
+    if (ndkHome != null) environment("ANDROID_NDK_HOME", ndkHome)
+    commandLine(listOf(decoderDir.file("build-android.sh").asFile.absolutePath, outDir.absolutePath) + abis)
+}
+tasks.matching { it.name.matches(Regex("merge.*JniLibFolders")) }.configureEach { dependsOn(buildRustDecoder) }
 
 dependencies {
     implementation(platform(libs.compose.bom))

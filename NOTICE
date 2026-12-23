@@ -1,0 +1,14 @@
+SpeechDog
+Copyright 2026 Collie contributors
+
+This product is a fork of Offline Voice Input (https://github.com/notune/android_transcribe_app),
+licensed under the Apache License, Version 2.0.
+
+Summary of modifications in SpeechDog:
+- Rebranded as SpeechDog with Android application ID `im.collie.speechdog`.
+- Fixed Android RecognitionService caller attribution and silence endpointing for EXTRA_AUDIO_SOURCE.
+- Extended transcribe.cpp file-range FD loading across all supported GGUF model architectures.
+- Moved native speech recognition, voice activity detection, model verification, and compressed
+  audio decoding into Android isolatedProcess workers with zero permissions.
+- Added an exported, certificate-authenticated AIDL transcription service (`im.collie.speechdog.ipc.v1`)
+  and a pure-Rust Symphonia AAC/M4A decoder (MPL-2.0) for offline voice-note transcription.

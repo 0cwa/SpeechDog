@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Entrada de voz offline</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Teclado de voz (offline)</string>
     <string name="file_share_label">Converter em texto</string>
     <string name="ok">OK</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">O modelo é o que entende a fala. Você o baixa uma vez no navegador; depois tudo funciona offline.</string>
     <string name="add_model">Adicionar modelo</string>
     <string name="step_default">Use-o como entrada de voz</string>
-    <string name="step_default_text">O Android perguntará qual app usar. Escolha “Entrada de voz offline” e “Sempre”.</string>
+    <string name="step_default_text">O Android perguntará qual app usar. Escolha “SpeechDog” e “Sempre”.</string>
     <string name="step_default_other">No momento, %1$s responde quando um app pede fala. Abra as informações dele, toque em “Abrir por padrão” e limpe os padrões. Depois volte aqui.</string>
     <string name="open_app_info">Informações de %1$s</string>
     <string name="choose_app">Escolher</string>

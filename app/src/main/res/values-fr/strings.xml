@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Saisie vocale hors ligne</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Clavier vocal (hors ligne)</string>
     <string name="file_share_label">Convertir en texte</string>
     <string name="ok">OK</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">C’est le modèle qui comprend la parole. Vous le téléchargez une fois dans le navigateur, puis tout fonctionne hors ligne.</string>
     <string name="add_model">Ajouter un modèle</string>
     <string name="step_default">Choisissez-la pour la saisie vocale</string>
-    <string name="step_default_text">Android vous demandera quelle application utiliser. Choisissez « Saisie vocale hors ligne » et « Toujours ».</string>
+    <string name="step_default_text">Android vous demandera quelle application utiliser. Choisissez « SpeechDog » et « Toujours ».</string>
     <string name="step_default_other">Pour l’instant, c’est %1$s qui répond quand une application demande la parole. Ouvrez ses infos, touchez « Ouvrir par défaut » et effacez les réglages par défaut. Revenez ensuite ici.</string>
     <string name="open_app_info">Infos de %1$s</string>
     <string name="choose_app">Choisir</string>

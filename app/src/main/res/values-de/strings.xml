@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Offline-Spracheingabe</string>
+    <string name="app_name">SpeechDog</string>
     <string name="voice_keyboard_label">Sprachtastatur (offline)</string>
     <string name="file_share_label">In Text umwandeln</string>
     <string name="ok">OK</string>
@@ -60,7 +60,7 @@
     <string name="step_model_text">Das Modell versteht deine Sprache. Du lädst es einmal im Browser herunter, danach funktioniert alles offline.</string>
     <string name="add_model">Modell hinzufügen</string>
     <string name="step_default">Als Spracheingabe festlegen</string>
-    <string name="step_default_text">Android fragt gleich, welche App du benutzen willst. Wähle „Offline-Spracheingabe“ und „Immer“.</string>
+    <string name="step_default_text">Android fragt gleich, welche App du benutzen willst. Wähle „SpeechDog“ und „Immer“.</string>
     <string name="step_default_other">Im Moment antwortet %1$s, wenn eine App nach Sprache fragt. Öffne die App-Info, tippe auf „Standardmäßig öffnen“ und lösche die Standardeinstellungen. Komm dann hierher zurück.</string>
     <string name="open_app_info">App-Info von %1$s</string>
     <string name="choose_app">Auswählen</string>

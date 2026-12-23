@@ -2,9 +2,13 @@ package dev.notune.transcribe.engine
 
 import android.content.Context
 import android.util.Log
+import dev.notune.transcribe.app
 import dev.notune.transcribe.models.InstalledModel
 import dev.notune.transcribe.models.ModelStore
 import dev.notune.transcribe.settings.Settings
+import im.collie.speechdog.worker.IsolatedEngineClient
+import im.collie.speechdog.worker.ModelDescriptor
+import im.collie.speechdog.worker.WorkerHandle
 import java.io.Closeable
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -39,9 +43,11 @@ class Engine(
 ) {
     enum class Priority { DICTATION, SUBTITLES, SPEED_TEST, FILE }
 
-    private class Loaded(val model: InstalledModel, val handle: Long, val info: ModelInfo)
+    private class Loaded(val model: InstalledModel, val handle: WorkerHandle, val info: ModelInfo)
 
     private object Preempted
+
+    private val isolated: IsolatedEngineClient get() = context.app.isolatedEngine
 
     // Native calls all happen on this thread. Building a compute graph needs a deep stack.
     private val executor = Executors.newSingleThreadExecutor { Thread(null, it, "speech-engine", 8L shl 20) }
@@ -100,8 +106,7 @@ class Engine(
                 cancelRun(number)
             }
             try {
-                Native.run(model.handle, number, audio, audio.size, language, if (translate) "en" else null, status)
-                    .toString(Charsets.UTF_8).trim()
+                isolated.runModel(model.handle, number, audio, language, if (translate) "en" else null, status)
             } finally {
                 watchdog.cancel()
             }
@@ -115,7 +120,7 @@ class Engine(
                 val first = transcribe(audio.copyOfRange(0, cut), priority, languageHint)
                 TextJoiner.join(listOf(first, transcribe(audio.copyOfRange(cut, audio.size), priority, languageHint)))
             }
-            else -> throw EngineException(EngineException.Reason.FAILED, Native.statusText(status[0]))
+            else -> throw EngineException(EngineException.Reason.FAILED, IsolatedEngineClient.statusText(status[0]))
         }
     }
 
@@ -150,15 +155,16 @@ class Engine(
     }
 
     private fun cancelRun(number: Long) {
-        synchronized(loadedLock) { loaded?.let { Native.cancel(it.handle, number) } }
+        synchronized(loadedLock) { loaded?.let { isolated.cancelRun(it.handle, number) } }
     }
 
     // ---- Everything below runs on the engine thread. ----
 
     private fun ensureLoaded(): Loaded {
         val wanted = models.selected()
+        val epoch = isolated.currentEpoch()
         loaded?.let {
-            if (it.model.id == wanted?.id && it.model.version == wanted.version) return it
+            if (it.handle.epoch == epoch && it.model.id == wanted?.id && it.model.version == wanted.version) return it
             unload()
         }
         if (wanted == null) throw EngineException(EngineException.Reason.NO_MODEL, "No model is installed")
@@ -176,24 +182,33 @@ class Engine(
 
     private fun load(model: InstalledModel): Loaded? {
         _loading.value = true
+        var opened: WorkerHandle? = null
         try {
-            Cpu.prepare(context)
             val status = IntArray(1)
-            // Should the process die in here, the next start knows which model to avoid.
+            // Should the worker process die in here, the next start knows which model to avoid.
             val handle = models.guardLoading(model) {
-                if (model.file == null) {
-                    EmbeddedFile.open(context, ModelStore.INCLUDED_ASSET).use { Native.open(it.path, Cpu.threads, status) }
-                } else {
-                    Native.open(model.file.path, Cpu.threads, status)
+                ModelDescriptor.forModel(context, model).use { desc ->
+                    isolated.openModel(desc, status)
                 }
             }
-            if (handle == 0L) {
-                Log.e(TAG, "${model.title}: ${Native.statusText(status[0])}")
+            if (handle == null) {
+                Log.e(TAG, "${model.title}: ${IsolatedEngineClient.statusText(status[0])}")
                 return null
             }
-            val result = Loaded(model, handle, ModelInfo.parse(Native.describe(handle)))
+            opened = handle
+            val fields = isolated.describeModel(handle) ?: run {
+                isolated.closeModel(handle)
+                opened = null
+                return null
+            }
+            val result = Loaded(model, handle, ModelInfo.parse(fields))
             synchronized(loadedLock) { loaded = result }
+            opened = null
             return result
+        } catch (e: Exception) {
+            opened?.let { isolated.closeModel(it) }
+            Log.e(TAG, "${model.title}: ${e.message}")
+            return null
         } finally {
             _loading.value = false
         }
@@ -201,7 +216,7 @@ class Engine(
 
     private fun unload() {
         val old = synchronized(loadedLock) { loaded.also { loaded = null } } ?: return
-        Native.close(old.handle)
+        isolated.closeModel(old.handle)
         generation++
     }
 
@@ -215,7 +230,12 @@ class Engine(
 
     /** Drop the model when nothing uses it right now. Loading it again is quick. */
     fun releaseMemory() {
-        executor.execute { if (!streaming) unload() }
+        executor.execute {
+            if (!streaming) {
+                unload()
+                isolated.releaseWorker()
+            }
+        }
     }
 
     // ---- Live recognition for models that can do it ----
@@ -226,15 +246,15 @@ class Engine(
     /** Recognizes speech while it is spoken. Any call may throw [Lost]; then open a new one. */
     inner class LiveStream internal constructor(private val openedIn: Int) {
         /** Feeds audio and returns everything that is final so far. */
-        suspend fun feed(pcm: FloatArray): String = step { handle, number -> Native.streamFeed(handle, number, pcm, pcm.size) }
+        suspend fun feed(pcm: FloatArray): String = step { handle, number -> isolated.streamFeed(handle, number, pcm) }
 
-        suspend fun finish(): String = step(Native::streamFinish)
+        suspend fun finish(): String = step(isolated::streamFinish)
 
-        private suspend fun step(work: (Long, Long) -> Int): String = turn(Priority.SUBTITLES) { number ->
+        private suspend fun step(work: (WorkerHandle, Long) -> Int): String = turn(Priority.SUBTITLES) { number ->
             val model = loaded
-            if (model == null || generation != openedIn || models.selected()?.id != model.model.id) throw Lost()
+            if (model == null || generation != openedIn || model.handle.epoch != isolated.currentEpoch() || models.selected()?.id != model.model.id) throw Lost()
             if (work(model.handle, number) != Native.OK) throw Lost()
-            Native.streamText(model.handle).toString(Charsets.UTF_8)
+            isolated.streamText(model.handle)
         }
     }
 
@@ -246,7 +266,7 @@ class Engine(
             val model = ensureLoaded()
             val language = LanguageChoice.resolve(model.info, settings.language.value, phoneLanguages())
             val translate = settings.translate.value && model.info.translates
-            streaming = model.info.streams && !translate && Native.streamBegin(model.handle, number, language) == Native.OK
+            streaming = model.info.streams && !translate && isolated.streamBegin(model.handle, number, language) == Native.OK
             if (streaming) generation else -1
         }
         return if (opened >= 0) LiveStream(opened) else null
@@ -254,7 +274,7 @@ class Engine(
 
     fun closeStream() {
         executor.execute {
-            if (streaming) loaded?.let { Native.streamClose(it.handle) }
+            if (streaming) loaded?.let { isolated.streamClose(it.handle) }
             streaming = false
             scheduleUnload()
         }

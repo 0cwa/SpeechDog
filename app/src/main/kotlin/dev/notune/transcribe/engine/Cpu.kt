@@ -1,27 +1,13 @@
 package dev.notune.transcribe.engine
 
-import android.content.Context
 import android.os.Build
-import android.util.Log
 import java.io.File
 
 /** Prepares the native engine for this processor. */
 internal object Cpu {
-    /** The CPU module in use, or null when none runs on this phone. */
-    @Volatile
-    var module: String? = null
-        private set
-
     val threads: Int by lazy { fastCores(maxFrequencies()) }
 
-    @Synchronized
-    fun prepare(context: Context) {
-        if (module != null) return
-        module = Native.initialize(candidates(), context.applicationInfo.nativeLibraryDir)
-        Log.i("OfflineVoice", "transcribe.cpp ${Native.version()}, $module, $threads threads")
-    }
-
-    private fun candidates(): Array<String> {
+    internal fun candidates(): Array<String> {
         val names = if (Build.SUPPORTED_64_BIT_ABIS.firstOrNull() == "x86_64") {
             listOf("haswell", "sse42")
         } else {

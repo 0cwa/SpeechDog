@@ -28,6 +28,9 @@
         <intent>
             <action android:name="android.view.InputMethod" />
         </intent>
+        <!-- Trusted Collie editions that bind SpeechDog's offline transcription service. -->
+        <package android:name="im.collie.app" />
+        <package android:name="im.collie.app.trailblazer" />
     </queries>
 
     <application
@@ -143,10 +146,36 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- In a process of its own: a broken model cannot harm the app. -->
+        <!-- In an isolated process of its own: a broken model cannot harm the app or use its permissions. -->
         <service
             android:name=".models.ModelCheckService"
             android:exported="false"
+            android:isolatedProcess="true"
             android:process=":modelcheck" />
+
+        <!-- Isolated native speech engine and VAD worker for SpeechDog's own UI and system dictation. -->
+        <service
+            android:name="im.collie.speechdog.worker.EngineWorkerService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":engine_worker" />
+
+        <!-- Exported certificate-authenticated voice-note transcription service for Collie.
+             Caller identity is enforced per-Binder-UID in CallerTrust via signing certificates. -->
+        <service
+            android:name="im.collie.speechdog.ipc.TranscriptionService"
+            android:exported="true"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="im.collie.speechdog.action.TRANSCRIBE" />
+            </intent-filter>
+        </service>
+
+        <!-- Ephemeral one-session-per-process isolated worker for Collie voice-note decoding and ASR. -->
+        <service
+            android:name="im.collie.speechdog.ipc.CollieWorkerService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":collie_worker" />
     </application>
 </manifest>

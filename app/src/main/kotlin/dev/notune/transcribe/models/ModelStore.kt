@@ -4,10 +4,9 @@ import android.content.Context
 import androidx.core.content.edit
 import dev.notune.transcribe.BuildConfig
 import dev.notune.transcribe.R
-import dev.notune.transcribe.engine.Cpu
-import dev.notune.transcribe.engine.EmbeddedFile
+import dev.notune.transcribe.app
 import dev.notune.transcribe.engine.ModelInfo
-import dev.notune.transcribe.engine.Native
+import im.collie.speechdog.worker.ModelDescriptor
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,14 +87,11 @@ class ModelStore(private val context: Context) {
     private fun includedSize(): Long =
         runCatching { context.assets.openFd(INCLUDED_ASSET).use { it.length } }.getOrDefault(0)
 
-    /** Languages and abilities of a model, read from its header. */
+    /** Languages and abilities of a model, read from its header in the isolated worker. */
     suspend fun info(model: InstalledModel): ModelInfo? = withContext(Dispatchers.IO) {
         infoCache[model.id to model.version] ?: runCatching {
-            Cpu.prepare(context)
-            val fields = if (model.file == null) {
-                EmbeddedFile.open(context, INCLUDED_ASSET).use { Native.inspect(it.path, IntArray(1)) }
-            } else {
-                Native.inspect(model.file.path, IntArray(1))
+            val fields = ModelDescriptor.forModel(context, model).use { desc ->
+                context.app.isolatedEngine.inspect(desc)
             }
             fields?.let(ModelInfo::parse)?.also { infoCache[model.id to model.version] = it }
         }.getOrNull()

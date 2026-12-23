@@ -1,6 +1,9 @@
 package dev.notune.transcribe.engine
 
 import android.content.Context
+import dev.notune.transcribe.app
+import im.collie.speechdog.worker.ModelDescriptor
+import im.collie.speechdog.worker.WorkerHandle
 import java.io.Closeable
 import java.io.IOException
 import kotlin.math.sqrt
@@ -12,29 +15,35 @@ import kotlin.math.sqrt
  * So it hears everything at about the same loudness.
  */
 class Vad(context: Context) : Closeable {
-    private var handle: Long
+    private val appContext = context.applicationContext
+    private val isolated = context.app.isolatedEngine
+    private var handle: WorkerHandle? = openHandle()
     private val leveler = Leveler()
 
-    init {
-        Cpu.prepare(context)
-        handle = EmbeddedFile.open(context, "vad.gguf").use { Native.vadOpen(it.path) }
-        if (handle == 0L) throw IOException("The voice detection model does not load")
-    }
+    private fun openHandle(): WorkerHandle =
+        ModelDescriptor.forAsset(appContext, "vad.gguf").use { isolated.vadOpen(it) }
+            ?: throw IOException("The voice detection model does not load")
 
     /** Speech probability from 0 to 1 of a frame. */
     fun probability(frame: FloatArray): Float {
         require(frame.size == FRAME)
-        return Native.vadFeed(handle, leveler.level(frame), FRAME)?.lastOrNull() ?: 0f
+        val current = handle ?: return 0f
+        val activeHandle = if (current.epoch == isolated.currentEpoch()) {
+            current
+        } else {
+            runCatching { openHandle() }.getOrNull()?.also { handle = it } ?: return 0f
+        }
+        return isolated.vadFeed(activeHandle, leveler.level(frame))?.lastOrNull() ?: 0f
     }
 
     fun reset() {
         leveler.reset()
-        Native.vadReset(handle)
+        handle?.let { isolated.vadReset(it) }
     }
 
     override fun close() {
-        if (handle != 0L) Native.vadClose(handle)
-        handle = 0
+        handle?.let { isolated.vadClose(it) }
+        handle = null
     }
 
     companion object {

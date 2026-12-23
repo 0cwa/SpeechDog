@@ -45,6 +45,8 @@ open class RecognizerService : RecognitionService() {
         dictation = null
 
         val external = externalAudio(intent)
+        // Android otherwise refuses the caller's own audio, as it checks the microphone permission of this service.
+        val asCaller = contextFor(callback)
         val error = when {
             external == null && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
@@ -52,15 +54,12 @@ open class RecognizerService : RecognitionService() {
             else -> null
         }
         if (error != null) {
+            external?.close()
             tell { callback.error(error) }
             return
         }
-        val options = Dictation.Options(
-            stopAfterSilence = silence(intent),
-            giveUpAfter = GIVE_UP_SECONDS,
-            languageHint = intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE),
-        )
-        val started = app.dictations.start(external ?: app.dictations.microphone(contextFor(callback)), options)
+        val options = optionsFor(intent, external != null)
+        val started = app.dictations.start(external ?: app.dictations.microphone(asCaller), options)
         dictation = started
         reporting = scope.launch { report(started, callback, intent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)) }
     }
@@ -136,13 +135,18 @@ open class RecognizerService : RecognitionService() {
             this
         }
 
-    private fun externalAudio(intent: Intent): AudioInput? {
+    private fun externalAudio(intent: Intent): DescriptorInput? {
         if (Build.VERSION.SDK_INT < 33) return null
         val source = IntentCompat.getParcelableExtra(intent, RecognizerIntent.EXTRA_AUDIO_SOURCE, ParcelFileDescriptor::class.java) ?: return null
         val encoding = intent.getIntExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
         if (encoding != AudioFormat.ENCODING_PCM_16BIT) {
             source.close()
-            return AudioInput { throw java.io.IOException("Unsupported encoding $encoding") }
+            return DescriptorInput(
+                null,
+                16_000,
+                1,
+                failure = java.io.IOException("Unsupported encoding $encoding"),
+            )
         }
         return DescriptorInput(
             source,
@@ -177,6 +181,17 @@ open class RecognizerService : RecognitionService() {
             Problem.NO_MODEL -> noModelError()
             Problem.MODEL, Problem.RECOGNITION -> SpeechRecognizer.ERROR_SERVER
         }
+
+        /**
+         * Supplied audio ends when the caller closes its descriptor or calls stopListening,
+         * never on a pause inside the recording.
+         */
+        internal fun optionsFor(intent: Intent, external: Boolean): Dictation.Options =
+            Dictation.Options(
+                stopAfterSilence = if (external) null else silence(intent),
+                giveUpAfter = if (external) null else GIVE_UP_SECONDS,
+                languageHint = intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE),
+            )
 
         /** Apps may ask for a longer or shorter pause. Some pass a number, some a text. */
         internal fun silence(intent: Intent): Float {
