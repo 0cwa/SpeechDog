@@ -19,6 +19,9 @@ import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Isolated process (`:engine_worker`) that runs all transcribe.cpp and Silero VAD native
@@ -26,11 +29,15 @@ import java.util.concurrent.atomic.AtomicLong
  * transcription, and live subtitles. Holds zero Android permissions and no filesystem access.
  */
 class EngineWorkerService : Service() {
+    private class GuardedHandle(var ptr: Long) {
+        val lock = ReentrantReadWriteLock()
+    }
+
     private val initialized = AtomicBoolean(false)
     @Volatile private var threads = 2
     private val nextToken = AtomicLong(1L)
-    private val models = ConcurrentHashMap<Long, Long>()
-    private val vads = ConcurrentHashMap<Long, Long>()
+    private val models = ConcurrentHashMap<Long, GuardedHandle>()
+    private val vads = ConcurrentHashMap<Long, GuardedHandle>()
 
     private fun requireBroker() {
         if (Binder.getCallingUid() != applicationInfo.uid) {
@@ -46,8 +53,46 @@ class EngineWorkerService : Service() {
     }
 
     private fun fdPath(pfd: ParcelFileDescriptor, offset: Long, length: Long): String {
-        require(offset >= 0L && length > 0L) { "Invalid descriptor range" }
+        require(offset >= 0L && length > 0L && offset <= Long.MAX_VALUE - length) {
+            "Invalid descriptor range"
+        }
         return "fd:${pfd.fd}@$offset+$length"
+    }
+
+    private inline fun <T> withModel(token: Long, default: T, block: (Long) -> T): T {
+        val entry = models[token] ?: return default
+        return entry.lock.read {
+            val ptr = entry.ptr
+            if (ptr == 0L) default else block(ptr)
+        }
+    }
+
+    private inline fun <T> withVad(token: Long, default: T, block: (Long) -> T): T {
+        val entry = vads[token] ?: return default
+        return entry.lock.read {
+            val ptr = entry.ptr
+            if (ptr == 0L) default else block(ptr)
+        }
+    }
+
+    private fun closeModelEntry(entry: GuardedHandle) {
+        entry.lock.write {
+            val ptr = entry.ptr
+            if (ptr != 0L) {
+                entry.ptr = 0L
+                Native.close(ptr)
+            }
+        }
+    }
+
+    private fun closeVadEntry(entry: GuardedHandle) {
+        entry.lock.write {
+            val ptr = entry.ptr
+            if (ptr != 0L) {
+                entry.ptr = 0L
+                Native.vadClose(ptr)
+            }
+        }
     }
 
     private val binder = object : IEngineWorker.Stub() {
@@ -80,7 +125,7 @@ class EngineWorkerService : Service() {
             }
             val token = if (nativeHandle != 0L) {
                 val id = nextToken.getAndIncrement()
-                models[id] = nativeHandle
+                models[id] = GuardedHandle(nativeHandle)
                 id
             } else {
                 0L
@@ -93,14 +138,13 @@ class EngineWorkerService : Service() {
 
         override fun describeModel(handle: Long): Array<String>? {
             requireBroker()
-            val nativeHandle = models[handle] ?: return null
-            return Native.describe(nativeHandle)
+            return withModel(handle, null) { ptr -> Native.describe(ptr) }
         }
 
         override fun closeModel(handle: Long) {
             requireBroker()
-            val nativeHandle = models.remove(handle) ?: return
-            Native.close(nativeHandle)
+            val entry = models.remove(handle) ?: return
+            closeModelEntry(entry)
         }
 
         override fun runModel(
@@ -112,7 +156,6 @@ class EngineWorkerService : Service() {
             translateTo: String?,
         ): Bundle {
             requireBroker()
-            val nativeHandle = models[handle]
             val samples = pcm.use { mem ->
                 require(sampleCount in 0..MAX_SEGMENT_SAMPLES && mem.size >= sampleCount * 4) {
                     "Invalid PCM buffer size"
@@ -126,56 +169,52 @@ class EngineWorkerService : Service() {
                     SharedMemory.unmap(mapped)
                 }
             }
-            if (nativeHandle == null) {
-                return Bundle().apply {
+            return withModel(
+                handle,
+                Bundle().apply {
                     putInt(KEY_STATUS, -1)
                     putString(KEY_TEXT, "")
+                },
+            ) { ptr ->
+                val status = IntArray(1)
+                val text = Native.run(ptr, number, samples, samples.size, language, translateTo, status)
+                    .toString(Charsets.UTF_8).trim()
+                Bundle().apply {
+                    putInt(KEY_STATUS, status[0])
+                    putString(KEY_TEXT, text)
                 }
-            }
-            val status = IntArray(1)
-            val text = Native.run(nativeHandle, number, samples, samples.size, language, translateTo, status)
-                .toString(Charsets.UTF_8).trim()
-            return Bundle().apply {
-                putInt(KEY_STATUS, status[0])
-                putString(KEY_TEXT, text)
             }
         }
 
         override fun cancelRun(handle: Long, number: Long) {
             requireBroker()
-            val nativeHandle = models[handle] ?: return
-            Native.cancel(nativeHandle, number)
+            withModel(handle, Unit) { ptr -> Native.cancel(ptr, number) }
         }
 
         override fun streamBegin(handle: Long, number: Long, language: String?): Int {
             requireBroker()
-            val nativeHandle = models[handle] ?: return -1
-            return Native.streamBegin(nativeHandle, number, language)
+            return withModel(handle, -1) { ptr -> Native.streamBegin(ptr, number, language) }
         }
 
         override fun streamFeed(handle: Long, number: Long, pcm: FloatArray, sampleCount: Int): Int {
             requireBroker()
-            val nativeHandle = models[handle] ?: return -1
             require(sampleCount in 0..pcm.size) { "Invalid sampleCount" }
-            return Native.streamFeed(nativeHandle, number, pcm, sampleCount)
+            return withModel(handle, -1) { ptr -> Native.streamFeed(ptr, number, pcm, sampleCount) }
         }
 
         override fun streamFinish(handle: Long, number: Long): Int {
             requireBroker()
-            val nativeHandle = models[handle] ?: return -1
-            return Native.streamFinish(nativeHandle, number)
+            return withModel(handle, -1) { ptr -> Native.streamFinish(ptr, number) }
         }
 
         override fun streamText(handle: Long): String {
             requireBroker()
-            val nativeHandle = models[handle] ?: return ""
-            return Native.streamText(nativeHandle).toString(Charsets.UTF_8)
+            return withModel(handle, "") { ptr -> Native.streamText(ptr).toString(Charsets.UTF_8) }
         }
 
         override fun streamClose(handle: Long) {
             requireBroker()
-            val nativeHandle = models[handle] ?: return
-            Native.streamClose(nativeHandle)
+            withModel(handle, Unit) { ptr -> Native.streamClose(ptr) }
         }
 
         override fun vadOpen(file: ParcelFileDescriptor, offset: Long, length: Long): Long {
@@ -186,37 +225,37 @@ class EngineWorkerService : Service() {
             }
             if (nativeHandle == 0L) return 0L
             val token = nextToken.getAndIncrement()
-            vads[token] = nativeHandle
+            vads[token] = GuardedHandle(nativeHandle)
             return token
         }
 
         override fun vadFeed(handle: Long, pcm: FloatArray, sampleCount: Int): FloatArray? {
             requireBroker()
-            val nativeHandle = vads[handle] ?: return null
             require(sampleCount in 0..pcm.size) { "Invalid sampleCount" }
-            return Native.vadFeed(nativeHandle, pcm, sampleCount)
+            return withVad(handle, null) { ptr -> Native.vadFeed(ptr, pcm, sampleCount) }
         }
 
         override fun vadReset(handle: Long) {
             requireBroker()
-            val nativeHandle = vads[handle] ?: return
-            Native.vadReset(nativeHandle)
+            withVad(handle, Unit) { ptr -> Native.vadReset(ptr) }
         }
 
         override fun vadClose(handle: Long) {
             requireBroker()
-            val nativeHandle = vads.remove(handle) ?: return
-            Native.vadClose(nativeHandle)
+            val entry = vads.remove(handle) ?: return
+            closeVadEntry(entry)
         }
     }
 
     override fun onBind(intent: Intent): IBinder = binder
 
     override fun onDestroy() {
-        for (handle in models.values) runCatching { Native.close(handle) }
-        models.clear()
-        for (handle in vads.values) runCatching { Native.vadClose(handle) }
-        vads.clear()
+        for (key in models.keys.toList()) {
+            models.remove(key)?.let { runCatching { closeModelEntry(it) } }
+        }
+        for (key in vads.keys.toList()) {
+            vads.remove(key)?.let { runCatching { closeVadEntry(it) } }
+        }
         Process.killProcess(Process.myPid())
     }
 

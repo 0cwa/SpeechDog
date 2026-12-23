@@ -26,6 +26,9 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.sqrt
 
 /**
@@ -68,7 +71,8 @@ class CollieWorkerService : Service() {
 
     private val started = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
-    private val activeModelHandle = AtomicLong(0L)
+    private val modelLock = ReentrantReadWriteLock()
+    private var activeModelPtr = 0L
     private val activeRunNumber = AtomicLong(0L)
 
     private fun requireBroker() {
@@ -88,10 +92,22 @@ class CollieWorkerService : Service() {
             Process.killProcess(Process.myPid())
         }, "speechdog-collie-watchdog").start()
         runCatching { AudioDecoderNative.cancel() }
-        val handle = activeModelHandle.get()
-        val runNo = activeRunNumber.get()
-        if (handle != 0L) {
-            runCatching { Native.cancel(handle, maxOf(1L, runNo + 10_000L)) }
+        modelLock.read {
+            val handle = activeModelPtr
+            val runNo = activeRunNumber.get()
+            if (handle != 0L) {
+                runCatching { Native.cancel(handle, maxOf(1L, runNo + 10_000L)) }
+            }
+        }
+    }
+
+    private fun closeActiveModel() {
+        modelLock.write {
+            val handle = activeModelPtr
+            if (handle != 0L) {
+                activeModelPtr = 0L
+                runCatching { Native.close(handle) }
+            }
         }
     }
 
@@ -174,6 +190,9 @@ class CollieWorkerService : Service() {
         }
     }
 
+    private fun validRange(offset: Long, length: Long): Boolean =
+        offset >= 0L && length > 0L && offset <= Long.MAX_VALUE - length
+
     private fun runSession(
         audio: SharedMemory,
         mimeType: String,
@@ -190,29 +209,27 @@ class CollieWorkerService : Service() {
         callback: ICollieWorkerCallback,
         streaming: Boolean,
     ) {
-        var modelHandle = 0L
         var vadHandle = 0L
         try {
             if (audio.size <= 0 || audio.size > AudioBuffer.LIMIT) {
                 deliverError(callback, TranscriptionErrors.ERROR_INVALID_AUDIO)
                 return
             }
-            if (modelOffset < 0L || modelLength <= 0L || vadOffset < 0L || vadLength <= 0L) {
+            if (!validRange(modelOffset, modelLength) || !validRange(vadOffset, vadLength)) {
                 deliverError(callback, TranscriptionErrors.ERROR_NO_MODEL)
                 return
             }
+            if (stopped.get()) return
 
             runCatching { callback.onStarted() }
 
-            // 1. Decode audio inside isolated worker.
+            // 1. Decode audio inside isolated worker. Never reset CANCELLED on this single-use worker.
             val pcm: FloatArray? = audio.use { mem ->
                 val mapped = mem.mapReadOnly()
                 try {
+                    if (stopped.get()) return
                     when (mimeType.lowercase()) {
-                        "audio/aac", "audio/mp4" -> {
-                            AudioDecoderNative.resetCancel()
-                            AudioDecoderNative.decodePcm16k(mapped)
-                        }
+                        "audio/aac", "audio/mp4" -> AudioDecoderNative.decodePcm16k(mapped)
                         "audio/pcm" -> decodeRawPcm(mapped, pcmSampleRate, pcmChannelCount)
                         else -> null
                     }
@@ -237,17 +254,22 @@ class CollieWorkerService : Service() {
             }
 
             val openStatus = IntArray(1)
-            modelHandle = modelFd.use { pfd ->
+            val openedModel = modelFd.use { pfd ->
                 Native.open("fd:${pfd.fd}@$modelOffset+$modelLength", threads, openStatus)
             }
-            if (modelHandle == 0L) {
+            if (openedModel == 0L) {
                 deliverError(callback, TranscriptionErrors.ERROR_FAILED)
                 return
             }
-            activeModelHandle.set(modelHandle)
-            if (stopped.get()) return
+            modelLock.write {
+                if (stopped.get()) {
+                    runCatching { Native.close(openedModel) }
+                    return
+                }
+                activeModelPtr = openedModel
+            }
 
-            val modelInfo = ModelInfo.parse(Native.describe(modelHandle))
+            val modelInfo = ModelInfo.parse(Native.describe(openedModel))
             val language = LanguageChoice.resolve(
                 modelInfo,
                 LanguageChoice.AUTOMATIC,
@@ -269,7 +291,7 @@ class CollieWorkerService : Service() {
                 if (piece.isEmpty()) continue
                 val startMs = ((segment.ranges.first().first * 1000L) / SAMPLE_RATE).coerceAtLeast(lastStartMs)
                 val endMs = (((segment.ranges.last().last + 1L) * 1000L) / SAMPLE_RATE).coerceAtLeast(startMs)
-                val text = transcribePiece(modelHandle, piece, language)
+                val text = transcribePiece(openedModel, piece, language)
                 if (stopped.get()) return
                 if (text.isEmpty()) continue
 
@@ -300,8 +322,7 @@ class CollieWorkerService : Service() {
             runCatching { modelFd.close() }
             runCatching { vadFd.close() }
             runCatching { audio.close() }
-            activeModelHandle.set(0L)
-            if (modelHandle != 0L) runCatching { Native.close(modelHandle) }
+            closeActiveModel()
             if (vadHandle != 0L) runCatching { Native.vadClose(vadHandle) }
             // Always exit the ephemeral worker process once the session finishes.
             Process.killProcess(Process.myPid())
@@ -333,7 +354,8 @@ class CollieWorkerService : Service() {
         val resampler = Resampler(sampleRate, SAMPLE_RATE)
         val body = resampler.process(mono, mono.size)
         val tail = resampler.flush()
-        return if (tail.isEmpty()) body else body + tail
+        val combined = if (tail.isEmpty()) body else body + tail
+        return if (combined.size > MAX_DECODED_SAMPLES) combined.copyOf(MAX_DECODED_SAMPLES) else combined
     }
 
     private fun segmentAudio(pcm: FloatArray, vadHandle: Long): List<Segmenter.Segment> {
@@ -380,8 +402,11 @@ class CollieWorkerService : Service() {
         val audio = if (pcm.size < SAMPLE_RATE) pcm.copyOf(SAMPLE_RATE) else pcm
         val status = IntArray(1)
         val runNo = activeRunNumber.incrementAndGet()
-        val text = Native.run(modelHandle, runNo, audio, audio.size, language, null, status)
-            .toString(Charsets.UTF_8).trim()
+        val text = modelLock.read {
+            if (activeModelPtr != modelHandle || stopped.get()) return ""
+            Native.run(modelHandle, runNo, audio, audio.size, language, null, status)
+                .toString(Charsets.UTF_8).trim()
+        }
         return when (status[0]) {
             Native.OK -> text
             Native.TRUNCATED, Native.REPETITION -> {
@@ -397,9 +422,9 @@ class CollieWorkerService : Service() {
 
     override fun onBind(intent: Intent): IBinder = binder
 
+    /** Kill immediately on unbind so Android's Cached App Freezer cannot hold WorkerLease open. */
     override fun onDestroy() {
-        terminate()
-        super.onDestroy()
+        Process.killProcess(Process.myPid())
     }
 
     companion object {

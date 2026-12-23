@@ -12,10 +12,10 @@ import java.nio.ByteBuffer
  */
 internal object AudioDecoderNative {
     init {
+        check(android.os.Process.isIsolated()) { "libspeechdog_decoder.so may only load in an isolatedProcess worker" }
         System.loadLibrary("speechdog_decoder")
     }
 
     external fun decodePcm16k(audio: ByteBuffer): FloatArray?
     external fun cancel()
-    external fun resetCancel()
 }

@@ -12,7 +12,6 @@ import android.os.Binder
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.os.Process
 import android.os.RemoteException
 import android.os.SharedMemory
 import dev.notune.transcribe.app
@@ -54,13 +53,14 @@ internal class TranscriptionSession(
     private val lease: ParcelFileDescriptor,
     private val client: ITranscriptionCallback,
     private val streaming: Boolean,
-    private val onSlotReleased: () -> Unit,
-    private val onFinished: (Boolean) -> Unit,
+    private val onSlotReleased: (Boolean) -> Unit,
+    private val onFinished: () -> Unit,
 ) {
     private val audio = AudioBuffer(source)
     private val lock = Any()
     private val terminalLock = Any()
     private val ended = AtomicBoolean(false)
+    private val finishedCalled = AtomicBoolean(false)
     private val terminationRequested = CountDownLatch(1)
     private val pendingText = AtomicReference<String?>(null)
     private val prepareDone = CountDownLatch(1)
@@ -111,9 +111,11 @@ internal class TranscriptionSession(
     private fun prepare() {
         var failedCode = 0
         try {
+            if (ended.get()) return
             // Release main interactive engine's worker memory so we avoid holding two loaded models at once.
             runCatching { context.app.engine.releaseMemory() }
 
+            if (synchronized(lock) { fenced || ended.get() }) return
             val didBind = try {
                 context.bindService(
                     Intent(context, CollieWorkerService::class.java),
@@ -124,10 +126,21 @@ internal class TranscriptionSession(
                 runCatching { context.unbindService(connection) }
                 throw e
             }
-            synchronized(lock) { bound = didBind }
-            if (!didBind) {
+            val unbindImmediately = synchronized(lock) {
+                if (!didBind) {
+                    bound = false
+                    true
+                } else if (fenced || ended.get()) {
+                    bound = false
+                    true
+                } else {
+                    bound = true
+                    false
+                }
+            }
+            if (unbindImmediately) {
                 runCatching { context.unbindService(connection) }
-                failedCode = TranscriptionErrors.ERROR_FAILED
+                if (!didBind) failedCode = TranscriptionErrors.ERROR_FAILED
                 return
             }
 
@@ -149,7 +162,7 @@ internal class TranscriptionSession(
             if (ended.get()) return
             val localModel = ModelDescriptor.forModel(context, model)
             synchronized(lock) {
-                if (ended.get()) {
+                if (ended.get() || fenced) {
                     localModel.close()
                     return
                 }
@@ -158,7 +171,7 @@ internal class TranscriptionSession(
 
             val localVad = ModelDescriptor.forAsset(context, "vad.gguf")
             synchronized(lock) {
-                if (ended.get()) {
+                if (ended.get() || fenced) {
                     localVad.close()
                     return
                 }
@@ -167,12 +180,12 @@ internal class TranscriptionSession(
 
             val localAudio = try {
                 audio.read()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 failedCode = TranscriptionErrors.ERROR_INVALID_AUDIO
                 return
             }
             synchronized(lock) {
-                if (ended.get()) {
+                if (ended.get() || fenced) {
                     localAudio.close()
                     return
                 }
@@ -366,13 +379,10 @@ internal class TranscriptionSession(
     }
 
     private fun publishUnconfirmed() {
-        val code = synchronized(lock) {
-            fenced = true
-            if (handoffAttempted) TranscriptionErrors.ERROR_FAILED else TranscriptionErrors.ERROR_TEARDOWN_UNCONFIRMED
-        }
+        synchronized(lock) { fenced = true }
         pendingText.set(null)
         try {
-            client.onError(id, code)
+            client.onError(id, TranscriptionErrors.ERROR_TEARDOWN_UNCONFIRMED)
         } catch (_: RemoteException) {
         } finally {
             cleanupDone.countDown()
@@ -407,20 +417,22 @@ internal class TranscriptionSession(
     }
 
     private fun retireBeforeHandoff(wasBound: Boolean): Boolean {
-        if (wasBound) workerObserved.await(2, TimeUnit.SECONDS)
+        if (!wasBound) return true
+        workerObserved.await(2, TimeUnit.SECONDS)
         val current = synchronized(lock) {
             observeAfterFence = false
             worker
         }
         if (takeBinding()) unbind()
-        return current != null && current.died.await(5, TimeUnit.SECONDS)
+        return current == null || current.died.await(5, TimeUnit.SECONDS)
     }
 
     private fun finish(error: Int, published: Boolean, confirmed: Boolean) {
+        if (!finishedCalled.compareAndSet(false, true)) return
         synchronized(terminalLock) {
             teardownConfirmed = confirmed
             val text = pendingText.getAndSet(null)
-            onSlotReleased()
+            onSlotReleased(confirmed)
             try {
                 if (!published) {
                     when {
@@ -432,7 +444,7 @@ internal class TranscriptionSession(
                 }
             } catch (_: RemoteException) {
             } finally {
-                onFinished(confirmed)
+                onFinished()
                 cleanupDone.countDown()
             }
         }
@@ -441,26 +453,11 @@ internal class TranscriptionSession(
     private fun cleanupAndPublish(error: Int) {
         audio.close()
         var published = false
+        var confirmed = false
         try {
-            if (!prepareDone.await(2, TimeUnit.SECONDS)) {
-                var safe = false
-                var wasBound = false
-                synchronized(lock) {
-                    fenced = true
-                    safe = !handoffAttempted
-                    wasBound = bound
-                    observeAfterFence = safe && wasBound
-                }
-                if (safe) {
-                    closeInputs()
-                    val confirmed = retireBeforeHandoff(wasBound)
-                    runCatching { lease.close() }
-                    finish(error, false, confirmed)
-                    prepareDone.await()
-                    if (takeBinding()) unbind()
-                    closeInputs()
-                    return
-                }
+            // Fence before waiting so prepare() cannot bind or hand off new work.
+            synchronized(lock) { fenced = true }
+            if (!prepareDone.await(5, TimeUnit.SECONDS)) {
                 publishUnconfirmed()
                 published = true
                 prepareDone.await()
@@ -477,21 +474,38 @@ internal class TranscriptionSession(
                 observeAfterFence = wasBound && !handedOff
             }
 
-            val confirmed = if (!handedOff) {
-                !wasBound || retireBeforeHandoff(wasBound)
+            confirmed = if (!handedOff) {
+                retireBeforeHandoff(wasBound)
             } else {
-                val ref = current ?: throw IllegalStateException("Handoff without worker")
-                Thread({ runCatching { ref.worker.cancel() } }, "speechdog-worker-cancel").start()
-                if (takeBinding()) unbind()
-                if (!ref.died.await(5, TimeUnit.SECONDS)) {
-                    if (!published) {
-                        publishUnconfirmed()
-                        published = true
+                val ref = current
+                if (ref == null) {
+                    false
+                } else {
+                    // Request cooperative cancel briefly, then unbind (onDestroy kills process synchronously).
+                    val cancelDone = CountDownLatch(1)
+                    Thread({
+                        runCatching { ref.worker.cancel() }
+                        cancelDone.countDown()
+                    }, "speechdog-worker-cancel").start()
+                    cancelDone.await(500, TimeUnit.MILLISECONDS)
+                    if (takeBinding()) unbind()
+                    if (!ref.died.await(5, TimeUnit.SECONDS)) {
+                        if (!published) {
+                            publishUnconfirmed()
+                            published = true
+                        }
+                        ref.died.await()
                     }
-                    ref.died.await()
+                    true
                 }
-                true
             }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            confirmed = false
+        } catch (_: Throwable) {
+            confirmed = false
+        } finally {
+            if (takeBinding()) unbind()
             closeInputs()
             synchronized(lock) {
                 worker = null
@@ -499,8 +513,6 @@ internal class TranscriptionSession(
             }
             runCatching { lease.close() }
             finish(error, published, confirmed)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
         }
     }
 }

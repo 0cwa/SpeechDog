@@ -540,10 +540,10 @@ index bed60de..f2a41b6 100644
      }
 diff --git a/src/transcribe-file-range.h b/src/transcribe-file-range.h
 new file mode 100644
-index 0000000..e3899cf
+index 0000000..cc5334e
 --- /dev/null
 +++ b/src/transcribe-file-range.h
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,197 @@
 +// transcribe-file-range.h - read a model from a byte range of an open file.
 +//
 +// INTERNAL, C++17, POSIX. Not part of the public ABI.
@@ -584,15 +584,42 @@ index 0000000..e3899cf
 +    uint64_t length = 0;
 +};
 +
-+inline bool parse_file_range(const char * path, FileRange & out) {
-+    int                fd     = -1;
-+    unsigned long long offset = 0, length = 0;
-+    int                end = 0;
-+    if (path == nullptr || std::sscanf(path, "fd:%d@%llu+%llu%n", &fd, &offset, &length, &end) != 3 ||
-+        path[end] != '\0' || fd < 0 || length == 0) {
++inline bool parse_decimal_u64(const char *& p, uint64_t & out) {
++    if (*p < '0' || *p > '9') {
 +        return false;
 +    }
-+    out = { fd, offset, length };
++    uint64_t val = 0;
++    while (*p >= '0' && *p <= '9') {
++        const uint64_t d = static_cast<uint64_t>(*p - '0');
++        if (val > (static_cast<uint64_t>(INT64_MAX) - d) / 10) {
++            return false;
++        }
++        val = val * 10 + d;
++        ++p;
++    }
++    out = val;
++    return true;
++}
++
++inline bool parse_file_range(const char * path, FileRange & out) {
++    if (path == nullptr || path[0] != 'f' || path[1] != 'd' || path[2] != ':') {
++        return false;
++    }
++    const char * p = path + 3;
++    uint64_t fd_u64 = 0, offset = 0, length = 0;
++    if (!parse_decimal_u64(p, fd_u64) || fd_u64 > static_cast<uint64_t>(INT32_MAX) || *p++ != '@') {
++        return false;
++    }
++    if (!parse_decimal_u64(p, offset) || *p++ != '+') {
++        return false;
++    }
++    if (!parse_decimal_u64(p, length) || *p != '\0' || length == 0) {
++        return false;
++    }
++    if (offset > static_cast<uint64_t>(INT64_MAX) - length) {
++        return false;
++    }
++    out = { static_cast<int>(fd_u64), offset, length };
 +    return true;
 +}
 +
@@ -636,6 +663,9 @@ index 0000000..e3899cf
 +    }
 +
 +    std::streamsize xsgetn(char * out, std::streamsize count) override {
++        if (count <= 0) {
++            return 0;
++        }
 +        const std::streamsize buffered = std::min<std::streamsize>(egptr() - gptr(), count);
 +        std::copy(gptr(), gptr() + buffered, out);
 +        gbump(static_cast<int>(buffered));

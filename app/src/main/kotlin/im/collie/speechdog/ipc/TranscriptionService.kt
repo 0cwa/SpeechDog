@@ -10,6 +10,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.RemoteException
 import android.util.Log
 import dev.notune.transcribe.app
@@ -40,7 +41,8 @@ class TranscriptionService : Service() {
         override fun getServiceInfo(): Bundle {
             requireAuthorizedCaller()
             val selected = app.models.selected()
-            val info = if (selected != null) {
+            val sessionActive = synchronized(sessionLock) { active != null }
+            val info = if (selected != null && !sessionActive) {
                 runBlocking { withTimeoutOrNull(10_000L) { app.models.info(selected) } }
             } else {
                 null
@@ -64,87 +66,98 @@ class TranscriptionService : Service() {
             options: Bundle?,
             callback: ITranscriptionCallback?,
         ): Long {
-            val caller = requireAuthorizedCaller()
-            if (audio == null) return 0L
-            val normalizedMime = mimeType?.lowercase()?.trim().orEmpty()
-            if (callback == null || normalizedMime !in SUPPORTED_MIMES) {
-                runCatching { audio.close() }
-                return 0L
-            }
-            val selected = app.models.selected()
-            if (selected == null || (selected.file != null && (!selected.file.isFile || selected.file.length() <= 0L))) {
-                runCatching { audio.close() }
-                return 0L
-            }
+            val crossProcess = Binder.getCallingPid() != Process.myPid()
+            var ownedAudio: ParcelFileDescriptor? = if (crossProcess) audio else null
+            var lease: ParcelFileDescriptor? = null
+            var handoffToSession = false
+            try {
+                // Authorize before touching options or model state, while guaranteeing FD cleanup on failure.
+                val caller = requireAuthorizedCaller()
+                if (audio == null) return 0L
+                if (!crossProcess) {
+                    ownedAudio = try {
+                        ParcelFileDescriptor.dup(audio.fileDescriptor)
+                    } catch (_: Exception) {
+                        return 0L
+                    }
+                }
+                val audioFd = ownedAudio ?: return 0L
 
-            val streaming = options?.getBoolean(OPT_STREAMING, false) ?: false
-            val languageHint = options?.getString(OPT_LANGUAGE_HINT)
-            val pcmSampleRate = options?.getInt(OPT_PCM_SAMPLE_RATE, 16_000) ?: 16_000
-            val pcmChannelCount = options?.getInt(OPT_PCM_CHANNEL_COUNT, 1) ?: 1
-            if (normalizedMime == "audio/pcm" && (pcmSampleRate !in 4_000..192_000 || pcmChannelCount !in 1..8)) {
-                runCatching { audio.close() }
-                return 0L
-            }
-
-            val lease = try {
-                WorkerLease.acquire(this@TranscriptionService)
-            } catch (_: Exception) {
-                runCatching { audio.close() }
-                return 0L
-            }
-
-            val key = CallerKey(caller.uid, callback.asBinder())
-            val tracked: TrackedSession
-            synchronized(sessionLock) {
-                if (active != null) {
-                    runCatching { audio.close() }
-                    runCatching { lease.close() }
+                val normalizedMime = mimeType?.lowercase()?.trim().orEmpty()
+                if (callback == null || normalizedMime !in SUPPORTED_MIMES) {
                     return 0L
                 }
-                val id = ++nextSessionId
-                lateinit var ref: TrackedSession
-                val death = IBinder.DeathRecipient { dropCaller(ref) }
-                try {
-                    key.callbackToken.linkToDeath(death, 0)
-                } catch (_: RemoteException) {
-                    runCatching { audio.close() }
-                    runCatching { lease.close() }
+                val selected = app.models.selected()
+                if (selected == null || (selected.file != null && (!selected.file.isFile || selected.file.length() <= 0L))) {
                     return 0L
                 }
-                val session = TranscriptionSession(
-                    context = applicationContext,
-                    id = id,
-                    uid = caller.uid,
-                    model = selected,
-                    source = audio,
-                    mimeType = normalizedMime,
-                    pcmSampleRate = pcmSampleRate,
-                    pcmChannelCount = pcmChannelCount,
-                    languageHint = languageHint,
-                    lease = lease,
-                    client = callback,
-                    streaming = streaming,
-                    onSlotReleased = {
-                        synchronized(sessionLock) {
-                            if (active === ref) active = null
-                        }
-                    },
-                    onFinished = { confirmed ->
-                        unlink(ref)
-                        if (confirmed) {
+
+                val streaming = options?.getBoolean(OPT_STREAMING, false) ?: false
+                val languageHint = options?.getString(OPT_LANGUAGE_HINT)
+                val pcmSampleRate = options?.getInt(OPT_PCM_SAMPLE_RATE, 16_000) ?: 16_000
+                val pcmChannelCount = options?.getInt(OPT_PCM_CHANNEL_COUNT, 1) ?: 1
+                if (normalizedMime == "audio/pcm" && (pcmSampleRate !in 4_000..192_000 || pcmChannelCount !in 1..8)) {
+                    return 0L
+                }
+
+                val acquiredLease = try {
+                    WorkerLease.acquire(this@TranscriptionService)
+                } catch (_: Exception) {
+                    return 0L
+                }
+                lease = acquiredLease
+
+                val key = CallerKey(caller.uid, callback.asBinder())
+                val tracked: TrackedSession
+                synchronized(sessionLock) {
+                    if (active != null) return 0L
+                    val id = ++nextSessionId
+                    lateinit var ref: TrackedSession
+                    val death = IBinder.DeathRecipient { dropCaller(ref) }
+                    try {
+                        key.callbackToken.linkToDeath(death, 0)
+                    } catch (_: RemoteException) {
+                        return 0L
+                    }
+                    val session = TranscriptionSession(
+                        context = applicationContext,
+                        id = id,
+                        uid = caller.uid,
+                        model = selected,
+                        source = audioFd,
+                        mimeType = normalizedMime,
+                        pcmSampleRate = pcmSampleRate,
+                        pcmChannelCount = pcmChannelCount,
+                        languageHint = languageHint,
+                        lease = acquiredLease,
+                        client = callback,
+                        streaming = streaming,
+                        onSlotReleased = { confirmed ->
                             synchronized(sessionLock) {
-                                recordConfirmedCompletionLocked(key, id)
+                                if (confirmed) {
+                                    recordConfirmedCompletionLocked(key, id)
+                                }
+                                if (active === ref) active = null
                             }
-                        }
-                    },
-                )
-                ref = TrackedSession(key, session, death)
-                active = ref
-                tracked = ref
-            }
+                        },
+                        onFinished = {
+                            unlink(ref)
+                        },
+                    )
+                    ref = TrackedSession(key, session, death)
+                    active = ref
+                    tracked = ref
+                    handoffToSession = true
+                }
 
-            tracked.session.start()
-            return tracked.session.id
+                tracked.session.start()
+                return tracked.session.id
+            } finally {
+                if (!handoffToSession) {
+                    runCatching { ownedAudio?.close() }
+                    runCatching { lease?.close() }
+                }
+            }
         }
 
         override fun cancel(sessionId: Long, callback: ITranscriptionCallback?) {

@@ -38,7 +38,7 @@ internal class CallerTrust(
         }.getOrNull() ?: return Verdict.Unauthorized
         val app = info.applicationInfo ?: return Verdict.Unauthorized
         val signing = info.signingInfo ?: return Verdict.Unauthorized
-        if (info.packageName != pkg || app.packageName != pkg || !app.enabled || (app.flags and ApplicationInfo.FLAG_INSTALLED) == 0) {
+        if (info.packageName != pkg || app.packageName != pkg || app.uid != callingUid || !app.enabled || (app.flags and ApplicationInfo.FLAG_INSTALLED) == 0) {
             return Verdict.Unauthorized
         }
         if (signing.hasMultipleSigners()) return Verdict.Unauthorized

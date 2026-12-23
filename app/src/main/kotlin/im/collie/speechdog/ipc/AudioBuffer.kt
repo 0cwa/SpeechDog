@@ -40,9 +40,10 @@ internal class AudioBuffer(private val source: ParcelFileDescriptor) : AutoClose
                     System.arraycopy(chunk, 0, data, size, count)
                     size += count
                 }
+                if (revoked.get()) throw IOException("Audio revoked")
+                source.checkError()
             }
             if (revoked.get()) throw IOException("Audio revoked")
-            source.checkError()
             if (size == 0) throw IOException("Empty audio")
             memory = SharedMemory.create("speechdog-audio", size)
             val writable: ByteBuffer = memory.mapReadWrite()

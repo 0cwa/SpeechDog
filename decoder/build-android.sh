@@ -35,7 +35,7 @@ for abi in $abis; do
       exit 1
       ;;
   esac
-  cargo build --manifest-path "$root/Cargo.toml" --release --target "$target"
+  cargo build --manifest-path "$root/Cargo.toml" --locked --release --target "$target"
   mkdir -p "$out_dir/$abi"
   cp "$CARGO_TARGET_DIR/$target/release/libspeechdog_decoder.so" "$out_dir/$abi/"
 done

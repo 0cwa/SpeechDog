@@ -81,43 +81,62 @@ internal class RecordStream(private val record: AudioRecord) : AudioInput.Stream
 
 /** Sound that another app hands over instead of letting us use the microphone. */
 class DescriptorInput(
-    private val descriptor: ParcelFileDescriptor,
+    private val descriptor: ParcelFileDescriptor?,
     private val sampleRate: Int,
     private val channels: Int,
-) : AudioInput {
-    override fun open(): AudioInput.Stream = object : AudioInput.Stream {
-        private val source = ParcelFileDescriptor.AutoCloseInputStream(descriptor)
-        private val resampler = Resampler(sampleRate, Microphone.RATE)
-        private val bytes = ByteArray(4096 * 2 * channels)
-        private var kept = 0
-        private val ready = SampleQueue()
+    private val failure: IOException? = null,
+) : AudioInput, Closeable {
+    override fun close() {
+        runCatching { descriptor?.close() }
+    }
 
-        override fun read(buffer: ShortArray): Boolean {
-            while (ready.size < buffer.size) {
-                val n = source.read(bytes, kept, bytes.size - kept)
-                if (n < 0) {
-                    if (ready.size == 0) return false
-                    ready.add(ShortArray(buffer.size - ready.size), buffer.size - ready.size)
-                    break
+    override fun open(): AudioInput.Stream {
+        if (failure != null) throw failure
+        val pfd = descriptor ?: throw IOException("No audio descriptor")
+        return object : AudioInput.Stream {
+            private val source = ParcelFileDescriptor.AutoCloseInputStream(pfd)
+            private val resampler = Resampler(sampleRate, Microphone.RATE)
+            private val bytes = ByteArray(4096 * 2 * channels)
+            private var kept = 0
+            private val ready = SampleQueue()
+            private var emittedSamples = 0L
+
+            override fun read(buffer: ShortArray): Boolean {
+                if (emittedSamples >= MAX_EXTERNAL_SAMPLES) return false
+                while (ready.size < buffer.size) {
+                    val n = source.read(bytes, kept, bytes.size - kept)
+                    if (n < 0) {
+                        if (ready.size == 0) return false
+                        ready.add(ShortArray(buffer.size - ready.size), buffer.size - ready.size)
+                        break
+                    }
+                    val total = kept + n
+                    val frames = total / (2 * channels)
+                    val samples = ByteBuffer.wrap(bytes, 0, total).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    val mono = FloatArray(frames) { frame ->
+                        var sum = 0f
+                        for (channel in 0 until channels) sum += samples[frame * channels + channel]
+                        sum / channels / 32768f
+                    }
+                    kept = total - frames * 2 * channels
+                    System.arraycopy(bytes, total - kept, bytes, 0, kept)
+                    val out = resampler.process(mono, frames)
+                    ready.add(ShortArray(out.size) { (out[it] * 32767f).toInt().coerceIn(-32768, 32767).toShort() }, out.size)
+                    if (emittedSamples + ready.size > MAX_EXTERNAL_SAMPLES) break
                 }
-                val total = kept + n
-                val frames = total / (2 * channels)
-                val samples = ByteBuffer.wrap(bytes, 0, total).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                val mono = FloatArray(frames) { frame ->
-                    var sum = 0f
-                    for (channel in 0 until channels) sum += samples[frame * channels + channel]
-                    sum / channels / 32768f
-                }
-                kept = total - frames * 2 * channels
-                System.arraycopy(bytes, total - kept, bytes, 0, kept)
-                val out = resampler.process(mono, frames)
-                ready.add(ShortArray(out.size) { (out[it] * 32767f).toInt().coerceIn(-32768, 32767).toShort() }, out.size)
+                if (ready.size < buffer.size) return false
+                ready.take(buffer)
+                emittedSamples += buffer.size
+                return true
             }
-            ready.take(buffer)
-            return true
-        }
 
-        override fun close() = source.close()
+            override fun close() = source.close()
+        }
+    }
+
+    companion object {
+        // Bound caller-supplied streams to 20 minutes of 16 kHz audio to prevent unbounded buffering.
+        private const val MAX_EXTERNAL_SAMPLES = 20L * 60L * Microphone.RATE
     }
 }
 

@@ -44,7 +44,8 @@ class ModelCheckService : Service() {
             val length = message.data.getLong(LENGTH, 0L)
             val threads = message.data.getInt(THREADS, 2).coerceIn(1, 8)
             val verdict = try {
-                if (pfd == null || offset < 0L || length <= 0L) {
+                if (pfd == null || offset < 0L || length <= 0L || offset > Long.MAX_VALUE - length) {
+                    runCatching { pfd?.close() }
                     Verdict.DOES_NOT_LOAD
                 } else {
                     pfd.use { check("fd:${it.fd}@$offset+$length", threads) }
@@ -95,7 +96,15 @@ class ModelCheckService : Service() {
                 val answer = CompletableDeferred<Verdict>()
                 val inbox = Messenger(
                     Handler(Looper.getMainLooper()) { message ->
-                        answer.complete(Verdict.valueOf(message.data.getString(VERDICT)!!))
+                        val senderAppId = message.sendingUid % 100_000
+                        if (senderAppId !in 99_000..99_999) {
+                            answer.complete(Verdict.DOES_NOT_RUN)
+                            return@Handler true
+                        }
+                        val parsed = runCatching {
+                            Verdict.valueOf(message.data.getString(VERDICT) ?: "")
+                        }.getOrDefault(Verdict.DOES_NOT_RUN)
+                        answer.complete(parsed)
                         true
                     },
                 )
@@ -117,6 +126,14 @@ class ModelCheckService : Service() {
                     override fun onServiceDisconnected(name: ComponentName) {
                         answer.complete(Verdict.DOES_NOT_RUN)
                     }
+
+                    override fun onBindingDied(name: ComponentName) {
+                        answer.complete(Verdict.DOES_NOT_RUN)
+                    }
+
+                    override fun onNullBinding(name: ComponentName) {
+                        answer.complete(Verdict.DOES_NOT_RUN)
+                    }
                 }
                 val bound = context.bindService(
                     Intent(context, ModelCheckService::class.java), connection, Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT,
@@ -125,7 +142,7 @@ class ModelCheckService : Service() {
                     if (!bound) return Verdict.DOES_NOT_RUN
                     withTimeoutOrNull(TIMEOUT_MILLIS) { answer.await() } ?: Verdict.DOES_NOT_RUN
                 } finally {
-                    context.unbindService(connection)
+                    runCatching { context.unbindService(connection) }
                 }
             }
         }

@@ -94,6 +94,9 @@ android {
                 .orElse("")
                 .get()
                 .lowercase()
+            require(debugClientSigner.isEmpty() || Regex("^[0-9a-f]{64}$").matches(debugClientSigner)) {
+                "speechDogDebugClientSignerSha256 must be 64 lowercase hex characters"
+            }
             buildConfigField("String", "DEBUG_CLIENT_SIGNER_SHA256", "\"$debugClientSigner\"")
         }
         release {

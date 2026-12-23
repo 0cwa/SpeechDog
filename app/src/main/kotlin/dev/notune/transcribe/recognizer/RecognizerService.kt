@@ -54,6 +54,7 @@ open class RecognizerService : RecognitionService() {
             else -> null
         }
         if (error != null) {
+            external?.close()
             tell { callback.error(error) }
             return
         }
@@ -134,13 +135,18 @@ open class RecognizerService : RecognitionService() {
             this
         }
 
-    private fun externalAudio(intent: Intent): AudioInput? {
+    private fun externalAudio(intent: Intent): DescriptorInput? {
         if (Build.VERSION.SDK_INT < 33) return null
         val source = IntentCompat.getParcelableExtra(intent, RecognizerIntent.EXTRA_AUDIO_SOURCE, ParcelFileDescriptor::class.java) ?: return null
         val encoding = intent.getIntExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
         if (encoding != AudioFormat.ENCODING_PCM_16BIT) {
             source.close()
-            return AudioInput { throw java.io.IOException("Unsupported encoding $encoding") }
+            return DescriptorInput(
+                null,
+                16_000,
+                1,
+                failure = java.io.IOException("Unsupported encoding $encoding"),
+            )
         }
         return DescriptorInput(
             source,

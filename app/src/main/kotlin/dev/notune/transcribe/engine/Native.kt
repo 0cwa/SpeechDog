@@ -8,6 +8,7 @@ internal object Native {
     const val REPETITION = 19
 
     init {
+        check(android.os.Process.isIsolated()) { "libofflinevoice.so may only load in an isolatedProcess worker" }
         System.loadLibrary("offlinevoice")
     }
 

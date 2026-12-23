@@ -8,6 +8,7 @@ import dev.notune.transcribe.models.ModelStore
 import dev.notune.transcribe.settings.Settings
 import im.collie.speechdog.worker.IsolatedEngineClient
 import im.collie.speechdog.worker.ModelDescriptor
+import im.collie.speechdog.worker.WorkerHandle
 import java.io.Closeable
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -42,7 +43,7 @@ class Engine(
 ) {
     enum class Priority { DICTATION, SUBTITLES, SPEED_TEST, FILE }
 
-    private class Loaded(val model: InstalledModel, val handle: Long, val info: ModelInfo, val epoch: Int)
+    private class Loaded(val model: InstalledModel, val handle: WorkerHandle, val info: ModelInfo)
 
     private object Preempted
 
@@ -163,7 +164,7 @@ class Engine(
         val wanted = models.selected()
         val epoch = isolated.currentEpoch()
         loaded?.let {
-            if (it.epoch == epoch && it.model.id == wanted?.id && it.model.version == wanted.version) return it
+            if (it.handle.epoch == epoch && it.model.id == wanted?.id && it.model.version == wanted.version) return it
             unload()
         }
         if (wanted == null) throw EngineException(EngineException.Reason.NO_MODEL, "No model is installed")
@@ -181,6 +182,7 @@ class Engine(
 
     private fun load(model: InstalledModel): Loaded? {
         _loading.value = true
+        var opened: WorkerHandle? = null
         try {
             val status = IntArray(1)
             // Should the worker process die in here, the next start knows which model to avoid.
@@ -189,15 +191,22 @@ class Engine(
                     isolated.openModel(desc, status)
                 }
             }
-            if (handle == 0L) {
+            if (handle == null) {
                 Log.e(TAG, "${model.title}: ${IsolatedEngineClient.statusText(status[0])}")
                 return null
             }
-            val fields = isolated.describeModel(handle) ?: return null
-            val result = Loaded(model, handle, ModelInfo.parse(fields), isolated.currentEpoch())
+            opened = handle
+            val fields = isolated.describeModel(handle) ?: run {
+                isolated.closeModel(handle)
+                opened = null
+                return null
+            }
+            val result = Loaded(model, handle, ModelInfo.parse(fields))
             synchronized(loadedLock) { loaded = result }
+            opened = null
             return result
         } catch (e: Exception) {
+            opened?.let { isolated.closeModel(it) }
             Log.e(TAG, "${model.title}: ${e.message}")
             return null
         } finally {
@@ -241,9 +250,9 @@ class Engine(
 
         suspend fun finish(): String = step(isolated::streamFinish)
 
-        private suspend fun step(work: (Long, Long) -> Int): String = turn(Priority.SUBTITLES) { number ->
+        private suspend fun step(work: (WorkerHandle, Long) -> Int): String = turn(Priority.SUBTITLES) { number ->
             val model = loaded
-            if (model == null || generation != openedIn || model.epoch != isolated.currentEpoch() || models.selected()?.id != model.model.id) throw Lost()
+            if (model == null || generation != openedIn || model.handle.epoch != isolated.currentEpoch() || models.selected()?.id != model.model.id) throw Lost()
             if (work(model.handle, number) != Native.OK) throw Lost()
             isolated.streamText(model.handle)
         }

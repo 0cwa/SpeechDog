@@ -38,9 +38,12 @@ internal class ModelDescriptor private constructor(
             else forFile(model.file)
 
         fun forFile(file: File): ModelDescriptor {
-            val length = file.length()
-            require(length > 0) { "Model file is empty: ${file.name}" }
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val length = pfd.statSize
+            if (length <= 0L) {
+                runCatching { pfd.close() }
+                throw IllegalArgumentException("Model file is empty or non-regular: ${file.name}")
+            }
             return ModelDescriptor(pfd, 0L, length)
         }
 
@@ -50,9 +53,16 @@ internal class ModelDescriptor private constructor(
             } catch (_: FileNotFoundException) {
                 return forFile(extract(context, asset))
             }
-            return ModelDescriptor(afd.parcelFileDescriptor, afd.startOffset, afd.length, afd)
+            val offset = afd.startOffset
+            val length = afd.length
+            if (offset < 0L || length <= 0L || offset > Long.MAX_VALUE - length) {
+                runCatching { afd.close() }
+                return forFile(extract(context, asset))
+            }
+            return ModelDescriptor(afd.parcelFileDescriptor, offset, length, afd)
         }
 
+        @Synchronized
         private fun extract(context: Context, asset: String): File {
             val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
             val folder = File(context.noBackupFilesDir, "extracted")
@@ -61,9 +71,13 @@ internal class ModelDescriptor private constructor(
             if (!target.exists()) {
                 folder.mkdirs()
                 folder.listFiles { file -> file.name.endsWith(suffix) }?.forEach(File::delete)
-                val part = File(folder, "part$suffix")
-                context.assets.open(asset).use { source -> part.writeSafely { source.copyTo(it) } }
-                check(part.renameTo(target)) { "Cannot store $asset" }
+                val part = File.createTempFile("part-", ".tmp", folder)
+                try {
+                    context.assets.open(asset).use { source -> part.writeSafely { source.copyTo(it) } }
+                    check(part.renameTo(target)) { "Cannot store $asset" }
+                } finally {
+                    if (part.exists()) part.delete()
+                }
             }
             return target
         }
