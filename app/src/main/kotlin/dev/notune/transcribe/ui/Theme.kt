@@ -23,45 +23,46 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.notune.transcribe.app
 import dev.notune.transcribe.settings.Settings
 
-/** Used where the phone has no colors of its own (before Android 12). */
+/** Collie warm light palette (Burnt Terracotta + Forest Sage + Warm Paper). */
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF006A60), onPrimary = Color.White,
-    primaryContainer = Color(0xFF9EF2E4), onPrimaryContainer = Color(0xFF005048),
-    secondary = Color(0xFF4A635F), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFCCE8E2), onSecondaryContainer = Color(0xFF334B47),
-    tertiary = Color(0xFF456179), onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFCCE5FF), onTertiaryContainer = Color(0xFF2D4961),
+    primary = Color(0xFF96390C), onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFDCC7), onPrimaryContainer = Color(0xFF361100),
+    secondary = Color(0xFF4A6542), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDCE8C8), onSecondaryContainer = Color(0xFF203A29),
+    tertiary = Color(0xFF7A5524), onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFFFDEA8), onTertiaryContainer = Color(0xFF291800),
     error = Color(0xFFBA1A1A), onError = Color.White,
-    errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF93000A),
-    background = Color(0xFFF4FBF8), onBackground = Color(0xFF161D1C),
-    surface = Color(0xFFF4FBF8), onSurface = Color(0xFF161D1C),
-    surfaceVariant = Color(0xFFDAE5E1), onSurfaceVariant = Color(0xFF3F4947),
-    outline = Color(0xFF6F7977), outlineVariant = Color(0xFFBEC9C6),
-    inverseSurface = Color(0xFF2B3230), inverseOnSurface = Color(0xFFECF2EF), inversePrimary = Color(0xFF82D5C8),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFEFF5F2),
-    surfaceContainer = Color(0xFFE9EFEC), surfaceContainerHigh = Color(0xFFE3EAE7),
-    surfaceContainerHighest = Color(0xFFDDE4E1),
-    surfaceDim = Color(0xFFD5DBD9), surfaceBright = Color(0xFFF4FBF8),
+    errorContainer = Color(0xFFFFDAD6), onErrorContainer = Color(0xFF410002),
+    background = Color(0xFFFFF8F0), onBackground = Color(0xFF24130D),
+    surface = Color(0xFFFFF8F0), onSurface = Color(0xFF24130D),
+    surfaceVariant = Color(0xFFF4E9DC), onSurfaceVariant = Color(0xFF5A4033),
+    outline = Color(0xFF8C7263), outlineVariant = Color(0xFFDECFC0),
+    inverseSurface = Color(0xFF382822), inverseOnSurface = Color(0xFFFDF0E5), inversePrimary = Color(0xFFF2982B),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFFAF1E6),
+    surfaceContainer = Color(0xFFF4E9DC), surfaceContainerHigh = Color(0xFFECE0D1),
+    surfaceContainerHighest = Color(0xFFE4D6C5),
+    surfaceDim = Color(0xFFDCCEC0), surfaceBright = Color(0xFFFFF8F0),
 )
 
+/** Collie warm dark palette (Warm Amber + Muted Sage + Espresso Ink). */
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF82D5C8), onPrimary = Color(0xFF003731),
-    primaryContainer = Color(0xFF005048), onPrimaryContainer = Color(0xFF9EF2E4),
-    secondary = Color(0xFFB1CCC6), onSecondary = Color(0xFF1C3531),
-    secondaryContainer = Color(0xFF334B47), onSecondaryContainer = Color(0xFFCCE8E2),
-    tertiary = Color(0xFFADCAE6), onTertiary = Color(0xFF153349),
-    tertiaryContainer = Color(0xFF2D4961), onTertiaryContainer = Color(0xFFCCE5FF),
+    primary = Color(0xFFF2982B), onPrimary = Color(0xFF24130D),
+    primaryContainer = Color(0xFF6B2705), onPrimaryContainer = Color(0xFFFFDCC7),
+    secondary = Color(0xFFB7C597), onSecondary = Color(0xFF203A29),
+    secondaryContainer = Color(0xFF2F4F3A), onSecondaryContainer = Color(0xFFE2EBCF),
+    tertiary = Color(0xFFE5C185), onTertiary = Color(0xFF422C05),
+    tertiaryContainer = Color(0xFF5C4214), onTertiaryContainer = Color(0xFFFFDEA8),
     error = Color(0xFFFFB4AB), onError = Color(0xFF690005),
     errorContainer = Color(0xFF93000A), onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF0E1513), onBackground = Color(0xFFDDE4E1),
-    surface = Color(0xFF0E1513), onSurface = Color(0xFFDDE4E1),
-    surfaceVariant = Color(0xFF3F4947), onSurfaceVariant = Color(0xFFBEC9C6),
-    outline = Color(0xFF899390), outlineVariant = Color(0xFF3F4947),
-    inverseSurface = Color(0xFFDDE4E1), inverseOnSurface = Color(0xFF2B3230), inversePrimary = Color(0xFF006A60),
-    surfaceContainerLowest = Color(0xFF090F0E), surfaceContainerLow = Color(0xFF161D1C),
-    surfaceContainer = Color(0xFF1A2120), surfaceContainerHigh = Color(0xFF252B2A),
-    surfaceContainerHighest = Color(0xFF303635),
-    surfaceDim = Color(0xFF0E1513), surfaceBright = Color(0xFF343B39),
+    background = Color(0xFF160D09), onBackground = Color(0xFFFFF3DF),
+    surface = Color(0xFF160D09), onSurface = Color(0xFFFFF3DF),
+    surfaceVariant = Color(0xFF2F201A), onSurfaceVariant = Color(0xFFD8C3B2),
+    outline = Color(0xFF9F8A7B), outlineVariant = Color(0xFF4E3B31),
+    inverseSurface = Color(0xFFFFF3DF), inverseOnSurface = Color(0xFF24130D), inversePrimary = Color(0xFF96390C),
+    surfaceContainerLowest = Color(0xFF0F0906), surfaceContainerLow = Color(0xFF1E130E),
+    surfaceContainer = Color(0xFF241712), surfaceContainerHigh = Color(0xFF2E1E18),
+    surfaceContainerHighest = Color(0xFF39261F),
+    surfaceDim = Color(0xFF160D09), surfaceBright = Color(0xFF3E2B23),
 )
 
 private val AppShapes = Shapes(
@@ -100,10 +101,10 @@ fun isAppDark(): Boolean {
 
 /** The look of every screen, the panel, the keyboard and the subtitles. */
 @Composable
-fun AppTheme(dark: Boolean = isAppDark(), content: @Composable () -> Unit) {
+fun AppTheme(dark: Boolean = isAppDark(), dynamicColor: Boolean = false, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val colors: ColorScheme = when {
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dynamicColor && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         dark -> DarkColors
         else -> LightColors
     }
