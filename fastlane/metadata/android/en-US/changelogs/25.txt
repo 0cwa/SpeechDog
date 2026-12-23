@@ -1,0 +1,5 @@
+SpeechDog v1.0.1:
+- Synced with upstream v1.0.1: keeps live transcription going past sentence breaks and offers to start subtitles right after granting overlay permission.
+- Single model-free APK release (no bundled model; download your preferred model in-app).
+- Rethemed in Collie's Material 3 warm palette (light and dark modes).
+- Added F-Droid store metadata and screenshots for repo.collie.im.
