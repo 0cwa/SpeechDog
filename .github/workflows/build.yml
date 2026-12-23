@@ -81,14 +81,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Install Rust Android targets
         run: rustup target add aarch64-linux-android x86_64-linux-android
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cache/offline-voice-input/models
-          key: model-${{ hashFiles('tools/fetch_model.sh', 'tools/repack_model.py') }}
-      - name: Fetch the speech model
-        run: |
-          python3 -m pip install --quiet --break-system-packages numpy
-          tools/fetch_model.sh
       - name: Build and sign
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -99,15 +91,13 @@ jobs:
           export KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
           trap 'rm -f "$KEYSTORE_FILE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-          ./gradlew --no-configuration-cache :app:bundlePlayRelease :app:assembleCompleteRelease :app:assembleFdroidRelease
+          ./gradlew --no-configuration-cache :app:assembleFdroidRelease
       - name: Collect the files
         env:
           CERTIFICATE: ${{ secrets.RELEASE_CERTIFICATE_SHA256 }}
         run: |
           mkdir dist
-          cp app/build/outputs/apk/complete/release/app-complete-release.apk "dist/speechdog-$VERSION.apk"
-          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk "dist/speechdog-$VERSION-fdroid.apk"
-          cp app/build/outputs/bundle/playRelease/app-play-release.aab "dist/speechdog-$VERSION.aab"
+          cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk "dist/speechdog-$VERSION.apk"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           for apk in dist/*.apk; do
             if [ -n "$CERTIFICATE" ]; then

@@ -108,7 +108,7 @@ private fun Video(title: String) = Column(Modifier.fillMaxSize().safeDrawingPadd
             hills(Color(0xFF4E5B7A), 0f to 0.7f, 0.3f to 0.58f, 0.6f to 0.76f, 1f to 0.6f)
             hills(Color(0xFF1F3A4A), 0f to 0.8f, 0.35f to 0.88f, 0.7f to 0.76f, 1f to 0.9f)
             drawRect(Color.White.copy(alpha = 0.35f), Offset(0f, h - 4.dp.toPx()), size.copy(height = 4.dp.toPx()))
-            drawRect(Color(0xFF82D5C8), Offset(0f, h - 4.dp.toPx()), size.copy(width = w * 0.3f, height = 4.dp.toPx()))
+            drawRect(Color(0xFFF2982B), Offset(0f, h - 4.dp.toPx()), size.copy(width = w * 0.3f, height = 4.dp.toPx()))
         }
     }
     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
