@@ -78,6 +78,10 @@ target_compile_features(offlinevoice PRIVATE cxx_std_17)
 target_compile_options(offlinevoice PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_link_libraries(offlinevoice PRIVATE transcribe log dl)
 
+add_library(speechdog_lock SHARED lock.cpp)
+target_compile_features(speechdog_lock PRIVATE cxx_std_17)
+target_compile_options(speechdog_lock PRIVATE -Wall -Wextra -fvisibility=hidden)
+
 foreach(VARIANT ${GGML_CPU_VARIANTS})
     add_dependencies(offlinevoice ggml-cpu-${VARIANT})
     # Next to the other libraries, where the Android build looks for them.

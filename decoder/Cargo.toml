@@ -1,0 +1,20 @@
+[package]
+name = "speechdog-decoder"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+symphonia = { version = "0.5.4", default-features = false, features = ["aac", "isomp4"] }
+jni = "0.21"
+
+[profile.release]
+panic = "unwind"
+lto = "thin"
+
+[patch.crates-io]
+symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
