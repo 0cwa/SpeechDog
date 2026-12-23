@@ -1,7 +1,5 @@
-Rebuilt from scratch. Your settings and imported models are kept.
-• New design for the app, the voice panel and the voice keyboard
-• New speech model for 25 languages: Parakeet Ultra
-• Text that could not be inserted is kept and offered again
-• Turn audio and video files into text, even if they last for hours
-• Open a downloaded .gguf model directly with the app
-• Needs much less storage
+SpeechDog 1.0.0
+• Initial SpeechDog release (im.collie.speechdog) with zero internet permission
+• Lightweight standalone APK without a bundled model — import Parakeet Ultra or any transcribe.cpp .gguf model on first launch
+• Isolated worker processes for speech recognition, VAD, and pure-Rust AAC/M4A decoding
+• Authenticated Collie IM voice-note transcription companion, voice keyboard, live subtitles, and file transcription

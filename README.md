@@ -1,103 +1,55 @@
-# Offline Voice Input
+# SpeechDog
 
-Turns speech into text on Android, entirely on the phone. The app has no internet permission, no account and no tracking, and it never stores recordings.
+Offline speech-to-text, voice keyboard, live subtitles, and Collie IM voice-note companion for Android. Everything runs locally on your phone: SpeechDog has **no internet permission**, no account, no tracking, and never stores recordings.
 
-[<img src="https://i.ibb.co/q0mdc4Z/get-it-on-github.png"
-alt="Get it on GitHub"
-height="80">](https://github.com/notune/android_transcribe_app/releases/latest)
-[<img src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png"
-alt="Get it on Google Play"
-height="80">](https://play.google.com/store/apps/details?id=dev.notune.transcribe)
-[<img src=".github/badges/get-it-on-obtainium.png"
-alt="Get it on Obtainium"
-height="80">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.notune.transcribe%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fnotune%2Fandroid_transcribe_app%22%2C%22author%22%3A%22notune%22%2C%22name%22%3A%22Offline%20Voice%20Input%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22fdroid%5C%22%2C%5C%22invertAPKFilter%5C%22%3Atrue%7D%22%7D)
+SpeechDog is a fork of [Offline Voice Input](https://github.com/notune/android_transcribe_app) (`notune/android_transcribe_app`), hardened with `android:isolatedProcess="true"` workers for speech recognition, voice activity detection, and AAC/M4A decoding, plus an authenticated AIDL v1 service for [Collie IM](https://github.com/0cwa/collieim-android).
 
-<p>
-  <img src="docs/screenshots/panel.png" width="32%" alt="The voice panel over a chat">
-  <img src="docs/screenshots/keyboard.png" width="32%" alt="The voice keyboard while recording">
-  <img src="docs/screenshots/subtitles.png" width="32%" alt="Live subtitles over a video">
-</p>
-<p>
-  <img src="docs/screenshots/file.png" width="32%" alt="The text of an audio file">
-  <img src="docs/screenshots/models.png" width="32%" alt="The list of speech models">
-  <img src="docs/screenshots/home.png" width="32%" alt="The home screen: voice input is ready">
-</p>
+## Download
+
+- **Collie F-Droid repo:** [`https://repo.collie.im/fdroid/repo`](https://repo.collie.im/)
+- **GitHub Releases:** [`0cwa/SpeechDog/releases/latest`](https://github.com/0cwa/SpeechDog/releases/latest) (`speechdog-<version>.apk`)
+
+SpeechDog ships as a single lightweight APK (~21 MB) **without a bundled speech model**. On first launch, the app guides you to download a model in your browser and import the `.gguf` file.
 
 ## What it does
 
-- **Voice input in any app**: a small panel for the microphone button of keyboards, apps and websites
-- **Voice keyboard** with a large record button, space, enter, backspace and a key back to the previous keyboard
-- **Speech recognition service** for apps that use Android's `SpeechRecognizer`
-- **Live subtitles** for videos, podcasts and other sound (Android 10 and newer)
-- **Text from audio and video files**, also from recordings that last for hours
-- **Models**: open a `.gguf` file for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) with the app, switch between models, measure their speed. Some translate into English.
+- **Voice input in any app**: voice panel for the microphone button of keyboards, apps, and websites
+- **Voice keyboard**: dedicated keyboard with a large record button, space, enter, backspace, and quick switch back
+- **Standard Android `RecognitionService`**: works with apps that use Android's `SpeechRecognizer`
+- **Collie IM voice-note transcription**: authenticated AIDL v1 companion service (`im.collie.speechdog.ipc.v1`) running decoding and inference inside ephemeral isolated processes
+- **Live subtitles**: real-time captions for videos, podcasts, and other audio (Android 10+)
+- **Audio and video files to text**: share a voice message, interview, or lecture to transcribe it locally
+- **Models**: import any `.gguf` model for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (such as [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) covering 25 European languages), switch between models, and benchmark their speed
 
-The included model understands 25 languages: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian. Models for more languages can be added.
-
-The app itself is available in English, German, Spanish, French, Italian, Portuguese and Russian. It needs Android 8 or newer and a 64-bit processor.
+Requires Android 9 (API 28) or newer and a 64-bit processor (`arm64-v8a` or `x86_64`).
 
 ## Which keyboards work with it?
 
-| Keyboard | |
+| Keyboard | Notes |
 |---|---|
-| HeliBoard, FlorisBoard, AnySoftKeyboard, Unexpected Keyboard | Turn on the voice keyboard of this app. Their microphone key then opens it. |
-| SwiftKey | Turn off *Multi-modal voice typing* in its settings under *Rich input*. Its microphone key then opens the voice panel. |
-| Gboard, Samsung Keyboard | Their microphone key only works with the voice input of Google or Samsung. Switch to the voice keyboard of this app instead. |
-
-The help page in the app explains the steps.
-
-## Editions
-
-| Edition | Gradle flavor | Speech model |
-|---|---|---|
-| Google Play | `play` | included, as an asset pack |
-| Complete APK | `complete` | included |
-| Without a model (F-Droid) | `fdroid` | downloaded in the browser and imported on first start |
-
-The included model is [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) (25 European languages, CC-BY-4.0) in the 4-bit version from [handy-computer](https://huggingface.co/handy-computer/parakeet-ultra-gguf). `tools/repack_model.py` stores some of its tensors in another format, so that the app can use the file straight from the APK and needs much less memory.
+| HeliBoard, FlorisBoard, AnySoftKeyboard, Unexpected Keyboard | Enable SpeechDog's voice keyboard; their microphone key opens it. |
+| SwiftKey | Turn off *Multi-modal voice typing* under *Rich input* so its microphone key opens the voice panel. |
+| Gboard, Samsung Keyboard | Their microphone key only uses Google/Samsung voice input; switch to SpeechDog's voice keyboard instead. |
 
 ## Building
 
-You need JDK 17 or newer and the Android SDK with NDK 28.2.13676358 and CMake 3.22.1.
+You need JDK 21, Rust (with `aarch64-linux-android` and `x86_64-linux-android` targets), and the Android SDK with NDK `28.0.13004108` and CMake `3.22.1`.
 
 ```sh
-git clone --recurse-submodules https://github.com/notune/android_transcribe_app.git
-cd android_transcribe_app
-./gradlew :app:assembleFdroidDebug      # without a model
-
-tools/fetch_model.sh                    # downloads and prepares the model, 486 MB
-./gradlew :app:assembleCompleteDebug
+git clone --recurse-submodules https://github.com/0cwa/SpeechDog.git
+cd SpeechDog
+./gradlew :app:assembleFdroidDebug
 ```
 
-transcribe.cpp is a submodule. The build works on a copy of it with `third_party/patches/transcribe.cpp.patch` applied, which adds loading a model from a part of a file (needed to use it inside the APK) and limits the CPU variants that are built.
+`transcribe.cpp` is a submodule built with `third_party/patches/transcribe.cpp.patch` applied (adding `fd:<fd>@<offset>+<length>` model loading so isolated worker processes never need storage access). AAC/M4A decoding uses the pure-Rust Symphonia decoder in `decoder/`.
 
 ## Tests
 
 ```sh
-./gradlew :app:testFdroidDebugUnitTest
-
-# On a device or emulator. The import test needs a small model:
-adb push whisper-tiny-Q8_0.gguf /data/local/tmp/
-./gradlew :app:connectedCompleteDebugAndroidTest
+cargo test --locked --manifest-path decoder/Cargo.toml
+./gradlew :app:testFdroidDebugUnitTest :app:lintFdroidDebug
 ```
-
-The tests on the device play the part of other apps and replace the microphone with a recording, so they need no sound.
-
-## Code
-
-Everything is in `app/src/main/kotlin/dev/notune/transcribe`:
-
-| Package | |
-|---|---|
-| `engine` | the one loaded model that all features share, voice activity detection, joining of text |
-| `dictation` | a recording and how it becomes text; text that could not be inserted |
-| `audio` | microphone, resampling, audio focus |
-| `panel`, `keyboard`, `recognizer`, `subtitles`, `files` | one package for each feature |
-| `models` | recommended models, import, speed test |
-| `ui`, `settings` | the screens of the app |
-
-`app/src/main/cpp/native.cpp` connects Kotlin with transcribe.cpp. Releases are described in [docs/releasing.md](docs/releasing.md).
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE). The licenses of the parts it uses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Apache License 2.0 — see [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

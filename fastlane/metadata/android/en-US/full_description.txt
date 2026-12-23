@@ -24,4 +24,4 @@ PRIVATE BY DESIGN
 
 MODELS
 • Supports Parakeet Ultra (25 European languages with automatic language detection) and other transcribe.cpp .gguf models
-• The F-Droid build ships without a bundled model and guides you to import one on first launch
+• Ships as a lightweight app without a bundled model and guides you to download and import one on first launch
