@@ -31,7 +31,7 @@ When editing an upstream file, aim for a narrow hook rather than a broad rewrite
 
 Generated paths and pull requests containing an upstream merge commit are exempt. Until a recorded `Upstream:` merge commit exists, the hotspot checker anchors its 180-day churn window to SpeechDog's pinned `v1.0.0` fork base (`2e1239814d187845d907996437c5879f6b594d86`).
 
-For each file over budget, add a comparison block to the PR description with one line per field and at least 20 distinct characters per field (no unfilled `<...>` placeholders):
+For each file over budget, add a comparison block to the PR description with one line per field and at least 20 characters per field, with distinct answers across the four fields (no unfilled `<...>` placeholders):
 
 ```text
 Hotspot: app/src/main/kotlin/dev/notune/transcribe/ui/Setup.kt

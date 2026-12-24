@@ -879,7 +879,7 @@ def pr_markdown(report):
     except (OSError, subprocess.CalledProcessError):
         has_merge = False
     if "upstream" in refs and not has_merge:
-        for path in touched_upstream:
+        for path in changed:
             if path in trees.get("upstream", set()):
                 divergence[path] = tuple(busy.file_edit(base, refs["upstream"], rev, path)
                                          for rev in (delta_base, head))
@@ -968,11 +968,12 @@ def busy_upstream_lines(base, head, edits, divergence=None, reference=()):
                   f"Other upstream source files allow {busy.SOURCE_MAX_HUNKS}. Both allow {busy.MAX_REPLACED} replaced lines.", ""]
     lines += ["Each edit is a zero-context Git hunk. Replacements pair removed and added lines within it. "
               "Decision lines flag possible source branches and loops. Only PR edits count toward limits.", ""]
-    if divergence:
-        lines += ["**Cumulative difference from Upstream** across touched upstream files "
-                  f"(merge base → head): {divergence_summary(divergence.values())}.", ""]
     details = {row.path: row for row in rows}
     changes = {**edits, **{row.path: row.edit for row in rows}}
+    cumulative = [divergence[path] for path in changes if path in divergence]
+    if cumulative:
+        lines += ["**Cumulative difference from Upstream** across touched upstream files "
+                  f"(merge base → head): {divergence_summary(cumulative)}.", ""]
     for path in sorted(changes, key=lambda p: (-changes[p].replaced, -changes[p].decisions, -changes[p].hunks, p)):
         summary = details[path].summary() if path in details else changes[path].summary()
         lines.append(f"- {inline_code(path)} — {summary}")

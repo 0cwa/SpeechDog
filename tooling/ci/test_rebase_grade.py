@@ -296,7 +296,6 @@ class GitFixture(unittest.TestCase):
             self.assertTrue(rows[0].over_budget())
             out = io.StringIO()
             self.assertFalse(hot.check(base_v1, head_v1, "", 180, 6, 3, out=out))
-            self.assertIn("SPEECHDOG_PR_BODY", hot.main.__doc__ or "SPEECHDOG_PR_BODY")
             self.assertIn("Hotspot: native.cpp", out.getvalue())
             reason = (
                 "Hotspot: native.cpp\n"
@@ -306,6 +305,10 @@ class GitFixture(unittest.TestCase):
                 "Evidence: Unit tests verify each updated return value matches the new protocol.\n"
             )
             self.assertTrue(hot.check(base_v1, head_v1, reason, 180, 6, 3, out=io.StringIO()))
+            with patch.dict("os.environ", {"SPEECHDOG_PR_BODY": ""}), redirect_stdout(io.StringIO()):
+                self.assertEqual(hot.main(["--base", base_v1, "--head", head_v1]), 1)
+            with patch.dict("os.environ", {"SPEECHDOG_PR_BODY": reason}), redirect_stdout(io.StringIO()):
+                self.assertEqual(hot.main(["--base", base_v1, "--head", head_v1]), 0)
 
 
 if __name__ == "__main__":
