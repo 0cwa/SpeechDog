@@ -1,0 +1,312 @@
+"""Grade ceilings, single-upstream pinned baseline, and Git replay tests for SpeechDog."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import backtest_rebase_grade as backtest
+import check_upstream_hotspots as hot
+import fork_footprint as fp
+import rebase_baselines as baselines
+import rebase_grade as grade
+
+
+def row(**changes):
+    return {**dict(path="A.kt", restored=False, generated=False, localization=False, hunks=1,
+                   lines=2, replaced=0, deleted=0, churn=0, prior_conflicts=0, opaque=False,
+                   copied=False, deleted_file=False, restoration=None, text_delta=None), **changes}
+
+
+class GradeCeilings(unittest.TestCase):
+    def test_strict_ceiling_not_average(self):
+        self.assertEqual(grade.grade_rows([])["grade"], "S")
+        self.assertEqual(grade.grade_rows([row()])["grade"], "A+")
+        self.assertEqual(grade.grade_rows([row(churn=6)])["grade"], "B")
+        self.assertEqual(grade.grade_rows([row(prior_conflicts=2)])["grade"], "C")
+        self.assertEqual(grade.grade_rows([row(opaque=True)])["grade"], "D")
+        self.assertEqual(grade.grade_rows([row(lines=600)])["grade"], "F")
+        self.assertEqual(grade.grade_rows([row(lines=600)] + [row(restored=True)] * 100)["grade"], "F")
+
+    def test_breadth_and_generated(self):
+        self.assertEqual(grade.grade_rows([row()] * 10)["grade"], "C")
+        self.assertEqual(grade.grade_rows([row(generated=True)], generated=1)["grade"], "A+")
+        self.assertEqual(grade.grade_rows([row(localization=True, lines=700)])["grade"], "C")
+        self.assertEqual(grade.grade_rows([row(localization=True, hunks=50, lines=700)])["grade"], "D")
+        owned = grade.grade_rows([], owned_runtime=1)
+        self.assertEqual(owned["grade"], "A+")
+        self.assertIn("SpeechDog-owned", owned["reasons"][0])
+        self.assertEqual(grade.grade_rows([row(copied=True)])["grade"], "C")
+        self.assertEqual(grade.grade_rows([row(deleted_file=True)])["grade"], "D")
+
+    def test_localization_regex_and_source_suffixes(self):
+        self.assertTrue(grade.LOCALIZATION_PATH.search("app/src/main/res/values-sv/strings2.xml"))
+        self.assertTrue(grade.LOCALIZATION_PATH.search("app/src/main/res/values/plurals.xml"))
+        self.assertFalse(grade.LOCALIZATION_PATH.search("app/src/main/res/values/colors.xml"))
+        self.assertEqual(hot.SOURCE_SUFFIXES, (".kt", ".java", ".kts", ".cpp", ".cc", ".c", ".h", ".hpp", ".rs"))
+
+    def test_pinned_fork_base_matches_fork_footprint(self):
+        self.assertEqual(baselines.PINS["upstream"][0], ("v1.0.0", fp.UPSTREAM_FORK_BASE))
+        self.assertEqual(baselines.REPOSITORY["upstream"], "notune/android_transcribe_app")
+        self.assertEqual(hot.UPSTREAM_FORK_BASE, fp.UPSTREAM_FORK_BASE)
+        self.assertEqual(grade.lineage_kinds(fp), ("upstream",))
+
+    def test_restoration_is_not_new_debt(self):
+        self.assertEqual(grade.grade_rows([row(restored=True, lines=1000, prior_conflicts=4)])["grade"], "S")
+        self.assertEqual(grade.grade_rows([row(restored=True), row(prior_conflicts=2)])["grade"], "C")
+
+    def test_localization_spread_is_not_called_a_rewrite(self):
+        result = grade.grade_rows([row(localization=True, lines=10)] * 20)
+        self.assertEqual((result["grade"], result["reasons"]), ("D", [grade.LOCALIZATION_SPREAD]))
+        result = grade.grade_rows([row(localization=True, lines=10)] * 20 + [row()])
+        self.assertEqual((result["grade"], result["reasons"]), ("D", [grade.COMBINED_SPREAD]))
+        result = grade.grade_rows([row()] * 20)
+        self.assertEqual((result["grade"], result["reasons"]), ("D", ["Broad integration surface or rewrite"]))
+
+
+class GitFixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        self.addCleanup(patch.stopall)
+        patch.object(fp, "REPO", self.repo).start()
+        patch.object(hot, "REPO_DIR", self.repo).start()
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.write("A.kt", "one\ntwo\nthree\n")
+        self.write("B.kt", "alpha\nbeta\n")
+        self.write("native.cpp", "int main() { return 0; }\n")
+        root = self.commit("root")
+        self.git("branch", "upstream", root)
+        self.git("switch", "upstream")
+        self.write("UpstreamOnly.kt", "class UpstreamOnly {}\n")
+        self.upstream_v1 = self.commit("upstream v1")
+        self.git("switch", "main")
+        self.write("fork-init.txt", "speechdog\n")
+        self.commit("fork init")
+        self.git("merge", "--no-ff", "upstream", "-m", "Upstream v1\n\nUpstream: notune/android_transcribe_app v1")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).stdout.decode().strip()
+
+    def write(self, path, text):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_single_upstream_pinned_base_emits_real_grades_with_low_confidence(self):
+        # Simulate SpeechDog's current 0-recorded-merge state using the pinned v1.0.0 base.
+        self.git("switch", "-c", "no-merges", self.upstream_v1)
+        self.write("Own.kt", "class Own {}\n")
+        base_no_merge = self.commit("speechdog fork")
+        self.write("README.md", "# Docs\n")
+        docs_head = self.commit("docs only")
+        self.git("switch", "-c", "edit-upstream", base_no_merge)
+        self.write("A.kt", "one\nhook\ntwo\nthree\n")
+        edit_head = self.commit("tiny upstream edit")
+        self.git("switch", "-c", "edit-cpp", base_no_merge)
+        self.write("native.cpp", "int main() { return 1; }\n")
+        cpp_head = self.commit("native edit")
+
+        pins = {"upstream": (("v1.0.0", self.upstream_v1),)}
+        with patch.object(baselines, "PINS", pins), patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+            docs_result = grade.analyze(fp, base_no_merge, docs_head)
+            edit_result = grade.analyze(fp, base_no_merge, edit_head)
+            cpp_result = grade.analyze(fp, base_no_merge, cpp_head)
+
+        self.assertEqual(docs_result["grade"], "S")
+        self.assertEqual(docs_result["evidence_status"], "recovered")
+        self.assertEqual(docs_result["confidence"], "low")
+        self.assertIn("using pinned fork base v1.0.0 with no recorded upstream merge yet", docs_result["confidence_notes"])
+        self.assertIn("0 recorded upstream upgrades, 3 needed", docs_result["confidence_notes"])
+        self.assertNotIn("estimated_grade", docs_result)
+
+        self.assertEqual(edit_result["grade"], "A+")
+        self.assertEqual(edit_result["lineages"]["upstream"]["grade"], "A+")
+        rendered = "\n".join(grade.render(edit_result, fp.inline_code))
+        self.assertIn("## Rebase burden: A+ (advisory)", rendered)
+        self.assertIn("Upstream v1.0.0: **A+**", rendered)
+        self.assertNotIn("~A or worse", rendered)
+        self.assertIn("- Confidence: low; using pinned fork base v1.0.0 with no recorded upstream merge yet; 0 recorded upstream upgrades, 3 needed.", rendered)
+
+        self.assertEqual(cpp_result["grade"], "A")
+        self.assertEqual(cpp_result["lineages"]["upstream"]["grade"], "A")
+
+    def test_missing_baseline_and_shallow_history_degrade_to_unknown(self):
+        with patch.object(baselines, "PINS", {"upstream": ()}):
+            result = grade.analyze(fp, self.upstream_v1, self.upstream_v1)
+        self.assertEqual(result["grade"], "?")
+        self.assertEqual(result["evidence_status"], "unavailable")
+        self.assertEqual(result["reason"], "No verified reachable upstream baseline")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "clone", "-q", "--depth=1", self.repo.as_uri(), tmp], check=True)
+            with patch.object(fp, "REPO", Path(tmp)):
+                result = grade.analyze(fp, "HEAD", "HEAD")
+        self.assertEqual(result["grade"], "?")
+        self.assertIn("git fetch --unshallow", result["reason"])
+
+    def test_recorded_merge_emits_full_status_and_low_confidence_under_three_upgrades(self):
+        self.write("Own.kt", "class Own {}\n")
+        head = self.commit("own")
+        result = grade.analyze(fp, self.base, head)
+        self.assertEqual(result["grade"], "A+")
+        self.assertEqual(result["evidence_status"], "full")
+        self.assertEqual(result["confidence"], "low")
+        self.assertEqual(result["confidence_notes"], ["1 recorded upstream upgrade, 3 needed"])
+        with patch.object(grade, "MIN_CONFIDENT_UPGRADES", 1):
+            self.assertEqual(grade.analyze(fp, self.base, head)["confidence"], "moderate")
+
+        self.git("switch", "-c", "ahead", self.base)
+        self.write("Other.kt", "class Other {}\n")
+        self.assertIn("branch is behind its target", grade.analyze(fp, self.commit("target moved"), head)["confidence_notes"])
+
+    def test_track_record_silent_when_absent_and_resilient_when_malformed(self):
+        self.write("A.kt", "one\nhook\ntwo\nthree\n")
+        result = grade.analyze(fp, self.base, self.commit("hook"))
+        missing = self.repo / "missing-outcomes.json"
+        with patch.object(grade, "OUTCOMES_PATH", missing):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                text = "\n".join(grade.render(result, fp.inline_code))
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("track record", text)
+
+        table = {"rubric": grade.RUBRIC, "lineages": {
+            "upstream": {"upgrades": 4, "grades": {"A+": {"measured": 20, "more_work": 2, "unknown": 0}}}}}
+        path = self.repo / "outcomes.json"
+        with patch.object(grade, "OUTCOMES_PATH", path):
+            path.write_text(json.dumps(table))
+            text = "\n".join(grade.render(result, fp.inline_code))
+            self.assertIn("2 of 20 earlier PRs graded A+ added conflict work at the next upgrade (4 upgrades checked)", text)
+            self.assertNotIn("track record", "\n".join(grade.render({**result, "evidence_status": "recovered"})))
+            path.write_text(json.dumps({**table, "rubric": "older"}))
+            self.assertNotIn("track record", "\n".join(grade.render(result)))
+            for broken in ("broken", json.dumps(table).replace("20", "1e309")):
+                path.write_text(broken)
+                with redirect_stderr(io.StringIO()):
+                    text = "\n".join(grade.render(result, fp.inline_code))
+                self.assertIn("Rebase burden: A+", text)
+                self.assertNotIn("track record", text)
+
+    def test_removing_one_of_several_fork_edits_is_credited_but_shorter_rewrite_is_not(self):
+        lines = [f"line {n}\n" for n in range(20)]
+        self.git("switch", "upstream")
+        self.write("Seam.kt", "".join(lines))
+        up = self.commit("seam")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", up, "-m", "Upstream v2\n\nUpstream: notune/android_transcribe_app v2")
+        self.write("Seam.kt", "".join(lines[:5] + ["hook a\n", "hook b\n"] + lines[5:15] + ["hook c\n"] + lines[15:]))
+        hooked = self.commit("two hooks")
+        self.write("Seam.kt", "".join(lines[:5] + ["hook a\n", "hook b\n"] + lines[5:]))
+        result = grade.analyze(fp, hooked, self.commit("remove one hook"))
+        self.assertEqual(result["grade"], "S")
+        self.assertEqual(result["rows"]["upstream"][0]["restoration"], "partial")
+        self.write("Seam.kt", "".join(lines[:5] + ["hook ab\n"] + lines[5:]))
+        result = grade.analyze(fp, hooked, self.commit("shorter rewrite"))
+        self.assertNotEqual(result["grade"], "S")
+        self.assertIsNone(result["rows"]["upstream"][0]["restoration"])
+
+    def test_mode_or_binary_changes_are_not_credited(self):
+        self.write("A.kt", "one\nhook\ntwo\nthree\n")
+        hooked = self.commit("hook")
+        self.git("update-index", "--chmod=+x", "A.kt")
+        self.git("commit", "-m", "mode")
+        self.assertEqual(grade.analyze(fp, hooked, "HEAD")["grade"], "D")
+        self.write("A.kt", "one\0two\n")
+        self.assertEqual(grade.analyze(fp, hooked, self.commit("binary"))["grade"], "D")
+
+    def test_upgrade_comment_prints_runnable_integrations_command_supporting_range(self):
+        self.git("switch", "upstream")
+        self.write("A.kt", "upstream\ntwo\nthree\n")
+        self.commit("upstream v2")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "-X", "ours", "upstream", "-m", "Upstream v2\n\nUpstream: notune/android_transcribe_app v2")
+        reason = grade.analyze(fp, self.base, "HEAD")["reason"]
+        command = reason.split("`")[1].split()
+        self.assertEqual(command[:4], ["python3", "tooling/ci/backtest_rebase_grade.py", "--integrations", "--history"])
+        self.assertIn("..", command[4])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(backtest.main(command[2:]), 0)
+        merges = [json.loads(line)["merge"] for line in out.getvalue().splitlines()]
+        self.assertEqual([(m["kind"], m["ref"]) for m in merges], [("upstream", "v2")])
+
+    def test_outcome_table_skips_recovered_baseline_rows(self):
+        def row_entry(pr, status, grade_value="A"):
+            return {"pr": pr, "lineage": "upstream", "upgrade": "u1", "grade": grade_value,
+                    "lineage_grade": grade_value, "evidence_status": status,
+                    "magnitude": {"totals": {"new_paths": 0, "unknown_paths": 0}, "paths": []}}
+
+        table = backtest.outcome_table([
+            row_entry(1, "recovered", "A"),
+            row_entry(2, "full", "A"),
+        ], "a" * 40)
+        self.assertEqual(table["lineages"]["upstream"]["grades"]["A"]["measured"], 1)
+
+    def test_backtest_single_upstream_replay_and_failure(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            status = backtest.main(["--history", self.base])
+        self.assertEqual((status, out.getvalue()), (1, ""))
+        self.assertIn("not a pass", err.getvalue())
+
+        self.git("switch", "-c", "feature")
+        self.write("B.kt", "fork\n")
+        self.commit("feature")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "feature", "-m", "Merge pull request #7 from fork/feature")
+        self.git("switch", "upstream")
+        self.write("B.kt", "upstream\n")
+        self.commit("upstream v2")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "-X", "ours", "upstream", "-m", "Upstream v2\n\nUpstream: notune/android_transcribe_app v2")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            status = backtest.main(["--history", "main"])
+        results = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(status, 0)
+        self.assertEqual([(r["pr"], r["lineage"], r["added"]) for r in results], [(7, "upstream", ["B.kt"])])
+        self.assertIn('"added_conflicts": 1', err.getvalue())
+
+    def test_hotspots_checker_uses_pinned_fork_base_and_enforces_budget(self):
+        self.git("switch", "-c", "no-merges", self.upstream_v1)
+        self.write("native.cpp", "\n".join(f"int line{i}() {{ return {i}; }}" for i in range(15)) + "\n")
+        base_v1 = self.commit("baseline")
+        self.write("native.cpp", "\n".join(f"int line{i}() {{ return {i + 100}; }}" for i in range(15)) + "\n")
+        head_v1 = self.commit("rewrite cpp")
+        with patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+            release, rows = hot.busy_file_edits(base_v1, head_v1)
+            self.assertEqual(release, "v1.0.0")
+            self.assertEqual(rows[0].path, "native.cpp")
+            self.assertTrue(rows[0].over_budget())
+            out = io.StringIO()
+            self.assertFalse(hot.check(base_v1, head_v1, "", 180, 6, 3, out=out))
+            self.assertIn("SPEECHDOG_PR_BODY", hot.main.__doc__ or "SPEECHDOG_PR_BODY")
+            self.assertIn("Hotspot: native.cpp", out.getvalue())
+            reason = (
+                "Hotspot: native.cpp\n"
+                "Choice: Rewrite the native entry points to return the updated offsets.\n"
+                "Alternative: Keep the old offsets and add a wrapper function in a new file.\n"
+                "Compatibility: Both keep the exported function signatures unchanged for callers.\n"
+                "Evidence: Unit tests verify each updated return value matches the new protocol.\n"
+            )
+            self.assertTrue(hot.check(base_v1, head_v1, reason, 180, 6, 3, out=io.StringIO()))
+
+
+if __name__ == "__main__":
+    unittest.main()

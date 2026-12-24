@@ -6,6 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
+  # Completion order is independent of PR revision order. Let validation
+  # reject stale or unidentifiable runs without sharing a canceling group.
   validate:
     if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-24.04
@@ -25,7 +27,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - name: Download metadata from the triggering run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -50,7 +52,8 @@ jobs:
       pull-requests: write
     concurrency:
       group: fork-footprint-comment-pr-${{ needs.validate.outputs.pr_number }}
-      cancel-in-progress: false
+      # Keep pending comment jobs. Each checks live head and base inside the lock.
+      queue: max
     steps:
       - name: Check out trusted default branch code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

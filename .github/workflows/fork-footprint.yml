@@ -5,8 +5,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: fork-footprint-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  # Reports are useful only for the current PR revision. Edits that skip the
+  # report and deliberate reruns must not displace the current report.
+  group: >-
+    fork-footprint-report-pr-${{ github.event.pull_request.number }}${{
+      (github.run_attempt != '1' || (github.event.action == 'edited' && github.event.changes.base == null))
+      && format('-isolated-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
 jobs:
   metadata:
     name: Generate trusted advisory and record pull request revision

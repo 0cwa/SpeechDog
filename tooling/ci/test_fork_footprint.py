@@ -13,9 +13,13 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 
+import sys
 SCRIPT = Path(__file__).with_name("fork_footprint.py")
+if str(SCRIPT.parent) not in sys.path:
+    sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location("fork_footprint", SCRIPT)
 fp = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = fp
 spec.loader.exec_module(fp)
 
 
@@ -147,14 +151,24 @@ class ForkFootprintTests(unittest.TestCase):
         self.assertNotIn("git fetch", privileged)
         self.assertNotIn("refs/pull/", privileged)
         self.assertIn("ref: ${{ github.event.repository.default_branch }}", privileged)
-        self.assertIn("group: fork-footprint-pr-${{ github.event.pull_request.number }}", workflow)
+        self.assertIn(
+            """  group: >-
+    fork-footprint-report-pr-${{ github.event.pull_request.number }}${{
+      (github.run_attempt != '1' || (github.event.action == 'edited' && github.event.changes.base == null))
+      && format('-isolated-{0}', github.run_id) || '' }}
+  cancel-in-progress: true""",
+            workflow,
+        )
         self.assertIn("group: fork-footprint-comment-pr-${{ needs.validate.outputs.pr_number }}", consumer)
         self.assertNotIn("concurrency:", consumer.split("jobs:", 1)[0])
         self.assertIn('post-report --repository "$REPORTED_REPOSITORY" --pr "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA"', consumer)
         self.assertNotIn("--report-b64", consumer)
         self.assertEqual(consumer.count("group: fork-footprint-comment-pr-"), 1)
-        self.assertIn("cancel-in-progress: false", workflow)
-        self.assertIn("cancel-in-progress: false", consumer)
+        self.assertIn("fetch-depth: 1", consumer.split("  comment:", 1)[0])
+        self.assertIn("queue: max", consumer)
+        build_workflow = (root / ".github/workflows/build.yml").read_text()
+        self.assertIn("tooling-tests:", build_workflow)
+        self.assertIn("python3 -m unittest discover -s tooling/ci -p 'test_*.py' -v", build_workflow)
 
     def test_conflict_paths_preserve_spaces_and_remove_status_suffix(self):
         section = "- app/src/main/kotlin/My Lock Manager.kt (both modified)\n- app/src/main/kotlin/Name (legacy).kt\n- file  (both modified)\n"
@@ -261,6 +275,7 @@ class ForkFootprintTests(unittest.TestCase):
             return responses.pop(0)
 
         with patch.object(fp, "REPO", Path(".")), patch.object(fp, "urlopen", side_effect=open_request), \
+                patch.object(fp, "git", return_value=b"true\n"), \
                 patch.object(fp.subprocess, "run") as fetch, \
                 patch.object(fp.subprocess, "check_output", side_effect=[merge + "\n", base + " " + sha]):
             result = fp.validate_workflow_run({"workflow_run": run, "pull_requests": []}, meta, "owner/repo", "token")
@@ -268,10 +283,18 @@ class ForkFootprintTests(unittest.TestCase):
         self.assertIn("head=fork-owner%3Afeature%2Fa+b", requests[0].full_url)
         self.assertEqual(len(requests), 2)
         fetch.assert_called_once()
+        self.assertIn("--unshallow", fetch.call_args.args[0])
+        stale = {**meta, "base_sha": "d" * 40}
+        with patch.object(fp, "urlopen", return_value=self.Response([pr])), \
+                patch.object(fp, "git") as shallow, patch.object(fp.subprocess, "run") as fetch:
+            self.assertIsNone(fp.validate_workflow_run({"workflow_run": run}, stale, "owner/repo", "token"))
+        shallow.assert_not_called()
+        fetch.assert_not_called()
 
     def test_workflow_run_outputs_bounded_base64_report_after_validation(self):
         base, head = "b" * 40, "a" * 40
-        report = f"<!-- speechdog-fork-footprint -->\nBase: `{base}` · Head: `{head}`\n"
+        full = f"Base: `{base}` · Head: `{head}`\n" + ("details\n" * 10000)
+        bounded = fp.bounded_comment(full)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             event, meta, output, summary = (root / name for name in ("event.json", "meta.json", "output", "summary"))
@@ -283,15 +306,16 @@ class ForkFootprintTests(unittest.TestCase):
                     patch.object(fp, "validate_workflow_run", return_value={"pr_number": 7, "base_sha": base,
                                                                               "head_sha": head}), \
                     patch.object(fp, "entanglement", return_value={}), \
-                    patch.object(fp, "pr_markdown", return_value=report), \
+                    patch.object(fp, "pr_markdown", return_value=full), \
                     patch.object(fp, "live_pr_revisions_match", return_value=True):
                 self.assertEqual(fp.main(["validate-run", "--event", str(event), "--meta", str(meta)]), 0)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(values["should_comment"], "true")
             self.assertEqual(values["repository"], "owner/repo")
             self.assertEqual(values["pr_number"], "7")
-            self.assertEqual(fp.base64.b64decode(values["report_b64"]).decode(), report)
-            self.assertEqual(summary.read_text(), report)
+            self.assertEqual(fp.base64.b64decode(values["report_b64"]).decode(), bounded)
+            self.assertEqual(summary.read_text(), full)
+            self.assertLess(len(bounded.encode()), len(full.encode()))
 
     def test_workflow_run_skips_comment_if_pr_moves_during_report_generation(self):
         base, head = "b" * 40, "a" * 40
@@ -348,12 +372,79 @@ class ForkFootprintTests(unittest.TestCase):
                 self.assertEqual(fp.main(["pr-report", "--base", "base-full-sha", "--head", "head-full-sha", "--post-comment"]), 0)
             self.assertEqual(summary.read_text(), "## full report\n")
 
-    def test_pr_markdown_reports_full_shas(self):
+    @patch.object(fp, "target_policy_matches", return_value=True)
+    def test_pr_markdown_reports_full_shas(self, _matches):
         report = {"base": "base-full-sha", "head": "head-full-sha", "upgrade_merges": [],
                   "upgrade_conflict_recurrence": [], "drift_intersection": [], "feature_collisions": []}
-        with patch.object(fp, "baseline_upstreams", return_value={}), patch.object(fp, "paths_between", return_value=[]):
+        with patch.object(fp, "baseline_upstreams", return_value={}), \
+                patch.object(fp, "paths_between", return_value=[]), \
+                contextlib.redirect_stderr(io.StringIO()):
             body = fp.pr_markdown(report)
         self.assertIn("Base: `base-full-sha` · Head: `head-full-sha`", body)
+
+    @patch.object(fp, "target_policy_matches", return_value=True)
+    def test_all_flagged_files_precede_instructions_and_survive_before_details(self, _matches):
+        import check_upstream_hotspots as busy
+        rows = [busy.BusyFile(f"app/File{i}.kt", busy.Edit(7, 0, 8, 0, 0), 1, False, 6)
+                for i in range(20)]
+        pair = (busy.Edit(4, 2, 1, 0, 0), busy.Edit(11, 2, 9, 0, 0))
+        revision = f"Base: `{'a'*40}` · Head: `{'b'*40}`"
+        with patch.object(busy, "range_has_upstream_merge", return_value=False), \
+                patch.object(busy, "busy_file_edits", return_value=("v1.0.0", rows)):
+            body = "\n".join(fp.busy_upstream_lines("a"*40, "b"*40, {}, {rows[0].path: pair}, [revision]))
+        table = body.partition("### Investigate")[0]
+        self.assertEqual(table.count("| `app/"), 20)
+        self.assertIn("**7 / 6** | 0 / 9 | 4 → 11 | Scattered edits, Existing changes", table)
+        with patch.object(fp, "MAX_COMMENT_BYTES", 3000):
+            short = fp.bounded_comment(body)
+            self.assertLessEqual(len(short.encode()), 3000)
+            self.assertIn(revision, short)
+            self.assertIn("Actions summary", short)
+            self.assertIn("### Verify", short)
+            self.assertIn("Hotspot: path/to/file", short)
+            self.assertEqual(fp.bounded_comment(short), short)
+
+    def test_publisher_does_not_prescribe_a_different_target_policy(self):
+        import check_upstream_hotspots as busy
+        rows = [busy.BusyFile("Busy.kt", busy.Edit(7, 1, 0, 0, 0), 8, False)]
+        with patch.object(fp, "ref_text", return_value="different policy") as read, \
+                patch.object(busy, "range_has_upstream_merge", return_value=False), \
+                patch.object(busy, "busy_file_edits", return_value=("v1.0.0", rows)):
+            body = "\n".join(fp.busy_upstream_lines("target", "head", {}))
+        read.assert_called_once_with("target", "tooling/ci/check_upstream_hotspots.py")
+        self.assertIn("Advisory only", body)
+        self.assertIn("Fork footprint", body)
+        self.assertIn("Busy.kt", body)
+        self.assertNotIn("Hotspot:", body)
+        self.assertNotIn("--base target", body)
+
+    @patch.object(fp, "target_policy_matches", return_value=True)
+    def test_grader_fault_keeps_the_footprint_report(self, _matches):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); fp.REPO = root
+
+            def run(*args):
+                return subprocess.run(["git", *args], cwd=root, check=True, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE).stdout.decode().strip()
+
+            run("init", "-q"); run("config", "user.name", "Test"); run("config", "user.email", "test@example.invalid")
+            run("config", "commit.gpgsign", "false")
+            target = root / "app/src/main/kotlin/dev/notune/transcribe/App.kt"
+            target.parent.mkdir(parents=True)
+            target.write_text("class App\n")
+            run("add", "."); run("commit", "-qm", "base"); base = run("rev-parse", "HEAD")
+            target.write_text("class App { val x = 1 }\n")
+            run("add", "."); run("commit", "-qm", "pr"); head = run("rev-parse", "HEAD")
+
+            import rebase_grade
+            stderr = io.StringIO()
+            with patch.object(rebase_grade, "analyze", side_effect=RuntimeError("boom\nFAKE")), \
+                    contextlib.redirect_stderr(stderr):
+                body = fp.pr_markdown(fp.entanglement(base, head, history_ref=base))
+            self.assertIn("## Rebase burden: ? (advisory)", body)
+            self.assertIn("Grade unavailable; see the log for the cause.", body)
+            self.assertIn("Upstream-owned files touched: **1**", body)
+            self.assertIn("boom\\nFAKE", stderr.getvalue())
 
     def test_delta_stats_counts_only_exact_paths_from_numstat_and_hunk_metadata(self):
         with patch.object(fp, "diff_numstat", return_value={"node": (2, 1), "node/child.kt": (90, 0)}), \
