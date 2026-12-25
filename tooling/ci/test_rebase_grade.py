@@ -1,5 +1,6 @@
 """Grade ceilings, single-upstream pinned baseline, and Git replay tests for SpeechDog."""
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 import io
 import json
 import subprocess
@@ -11,8 +12,20 @@ from unittest.mock import patch
 import backtest_rebase_grade as backtest
 import check_upstream_hotspots as hot
 import fork_footprint as fp
+import fork_grader_config as fg_config
 import rebase_baselines as baselines
 import rebase_grade as grade
+import verify_vendored
+
+
+def with_upstream(cfg, *, pins=None, fork_bases=None):
+    upstream = cfg.upstreams["upstream"]
+    updated = replace(
+        upstream,
+        pins=upstream.pins if pins is None else tuple(pins),
+        fork_bases=upstream.fork_bases if fork_bases is None else frozenset(fork_bases),
+    )
+    return replace(cfg, upstreams={**cfg.upstreams, "upstream": updated})
 
 
 def row(**changes):
@@ -42,24 +55,33 @@ class GradeCeilings(unittest.TestCase):
         self.assertEqual(grade.grade_rows([row(copied=True)])["grade"], "C")
         self.assertEqual(grade.grade_rows([row(deleted_file=True)])["grade"], "D")
 
+    def test_vendored_hashes(self):
+        config_path = Path(__file__).with_name("fork_grader.toml")
+        self.assertEqual(verify_vendored.verify(config_path), [])
+
     def test_localization_regex_and_source_suffixes(self):
-        self.assertTrue(grade.LOCALIZATION_PATH.search("app/src/main/res/values-sv/strings2.xml"))
-        self.assertTrue(grade.LOCALIZATION_PATH.search("app/src/main/res/values/plurals.xml"))
-        self.assertFalse(grade.LOCALIZATION_PATH.search("app/src/main/res/values/colors.xml"))
-        self.assertEqual(hot.SOURCE_SUFFIXES, (".kt", ".java", ".kts", ".cpp", ".cc", ".c", ".h", ".hpp", ".rs"))
+        cfg = fg_config.load_config()
+        self.assertTrue(cfg.paths.localization_re.search("app/src/main/res/values-sv/strings2.xml"))
+        self.assertTrue(cfg.paths.localization_re.search("app/src/main/res/values/plurals.xml"))
+        self.assertFalse(cfg.paths.localization_re.search("app/src/main/res/values/colors.xml"))
+        self.assertEqual(cfg.hotspot.source_suffixes, (".kt", ".java", ".kts", ".cpp", ".cc", ".c", ".h", ".hpp", ".rs"))
 
     def test_pinned_fork_base_matches_fork_footprint(self):
-        self.assertEqual(baselines.PINS["upstream"][0], ("v1.0.0", fp.UPSTREAM_FORK_BASE))
-        self.assertEqual(baselines.FORK_BASES, {})
-        self.assertEqual(baselines.REPOSITORY["upstream"], "notune/android_transcribe_app")
-        self.assertEqual(hot.UPSTREAM_FORK_BASE, fp.UPSTREAM_FORK_BASE)
-        self.assertEqual(grade.lineage_kinds(fp), ("upstream",))
+        cfg = fg_config.load_config()
+        upstream = cfg.upstreams["upstream"]
+        self.assertEqual(upstream.pins, (fg_config.UpstreamPin(ref="v1.0.0", commit="2e1239814d187845d907996437c5879f6b594d86"),))
+        self.assertEqual(upstream.fork_bases, frozenset())
+        self.assertEqual(upstream.repository, "notune/android_transcribe_app")
+        self.assertEqual(cfg.lineage_keys, ("upstream",))
+        self.assertEqual(cfg.comment_marker, "<!-- speechdog-fork-footprint -->")
+        self.assertEqual(cfg.user_agent, "speechdog-fork-footprint")
+        self.assertEqual(cfg.reasons_env, "SPEECHDOG_PR_BODY")
 
     def test_non_code_text_advice_precedes_code_extraction(self):
         for path in ("README.md", "fastlane/metadata/android/en-US/full_description.txt",
-                     "docs/releasing.md", "NOTICE.txt"):
+                     "docs/releasing.md"):
             advice = grade.path_advice([row(path=path, churn=10, prior_conflicts=2)])
-            self.assertEqual(advice, "keep fork text in one block; don't extract code")
+            self.assertEqual(advice, "keep fork text in one block; don't extract code.")
             rendered = grade.driver_lines(
                 {"drivers": [{"path": path, "grade": "C", "hunks": 1, "churn": 10, "prior_conflicts": 2}],
                  "rows": {"upstream": [row(path=path, churn=10, prior_conflicts=2)]}},
@@ -73,6 +95,10 @@ class GradeCeilings(unittest.TestCase):
         )
         self.assertEqual(
             grade.path_advice([row(path="fastlane/metadata/android/en-US/images/icon.png", opaque=True, churn=10)]),
+            "keep fork text in one block; don't extract code.",
+        )
+        self.assertEqual(
+            grade.path_advice([row(path="app/src/main/res/drawable/icon.png", opaque=True, churn=10)]),
             "Git cannot show this change as text, so check it by hand",
         )
 
@@ -144,10 +170,12 @@ class GitFixture(unittest.TestCase):
         self.write("native.cpp", "int main() { return 1; }\n")
         cpp_head = self.commit("native edit")
 
-        pins = {"upstream": (("v1.0.0", self.upstream_v1),)}
-        with patch.object(baselines, "PINS", pins), \
-                patch.object(baselines, "FORK_BASES", {}), \
-                patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+        recovered_cfg = with_upstream(
+            fg_config.load_config(),
+            pins=(fg_config.UpstreamPin(ref="v1.0.0", commit=self.upstream_v1),),
+            fork_bases=(),
+        )
+        with patch.object(fg_config, "load_config", return_value=recovered_cfg):
             docs_result = grade.analyze(fp, base_no_merge, docs_head)
             edit_result = grade.analyze(fp, base_no_merge, edit_head)
             cpp_result = grade.analyze(fp, base_no_merge, cpp_head)
@@ -160,7 +188,7 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(docs_result["reason"], "Reachable release pin is not a verified exact fork base")
         self.assertIn("Upstream release v1.0.0 is a reachable snapshot, not an exact recorded integration",
                       docs_result["confidence_notes"])
-        self.assertIn("0 recorded upstream upgrades, 3 needed", docs_result["confidence_notes"])
+        self.assertIn("0 recorded Upstream upgrades, 3 needed", docs_result["confidence_notes"])
 
         rendered_recovered = "\n".join(grade.render(edit_result, fp.inline_code))
         self.assertEqual(edit_result["grade"], "?")
@@ -172,9 +200,11 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(cpp_result["observed_grade"], "A")
         self.assertEqual(cpp_result["lineages"]["upstream"]["grade"], "A")
 
-        with patch.object(baselines, "PINS", pins), \
-                patch.object(baselines, "FORK_BASES", {"upstream": frozenset({self.upstream_v1})}), \
-                patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+        exact_cfg = with_upstream(
+            recovered_cfg,
+            fork_bases=(self.upstream_v1,),
+        )
+        with patch.object(fg_config, "load_config", return_value=exact_cfg):
             exact_edit = grade.analyze(fp, base_no_merge, edit_head)
         self.assertEqual(exact_edit["grade"], "A+")
         self.assertEqual(exact_edit["evidence_status"], "fork_base")
@@ -183,7 +213,8 @@ class GitFixture(unittest.TestCase):
                       exact_edit["confidence_notes"])
 
     def test_missing_baseline_and_shallow_history_degrade_to_unknown(self):
-        with patch.object(baselines, "PINS", {"upstream": ()}):
+        empty_cfg = with_upstream(fg_config.load_config(), pins=(), fork_bases=())
+        with patch.object(fg_config, "load_config", return_value=empty_cfg):
             result = grade.analyze(fp, self.upstream_v1, self.upstream_v1)
         self.assertEqual(result["grade"], "?")
         self.assertEqual(result["evidence_status"], "unavailable")
@@ -203,7 +234,7 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(result["grade"], "A+")
         self.assertEqual(result["evidence_status"], "full")
         self.assertEqual(result["confidence"], "low")
-        self.assertEqual(result["confidence_notes"], ["1 recorded upstream upgrade, 3 needed"])
+        self.assertEqual(result["confidence_notes"], ["1 recorded Upstream upgrade, 3 needed"])
         with patch.object(grade, "MIN_CONFIDENT_UPGRADES", 1):
             self.assertEqual(grade.analyze(fp, self.base, head)["confidence"], "moderate")
 
@@ -347,15 +378,18 @@ class GitFixture(unittest.TestCase):
         self.assertEqual([(r["pr"], r["lineage"], r["added"]) for r in results], [(7, "upstream", ["B.kt"])])
         self.assertIn('"added_conflicts": 1', err.getvalue())
 
-    def test_hotspots_checker_uses_pinned_fork_base_and_enforces_budget(self):
+    def test_hotspots_checker_uses_verified_fork_base_and_enforces_budget(self):
         self.git("switch", "-c", "no-merges", self.upstream_v1)
         self.write("native.cpp", "\n".join(f"int line{i}() {{ return {i}; }}" for i in range(15)) + "\n")
         base_v1 = self.commit("baseline")
         self.write("native.cpp", "\n".join(f"int line{i}() {{ return {i + 100}; }}" for i in range(15)) + "\n")
         head_v1 = self.commit("rewrite cpp")
-        with patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+        # With SpeechDog's empty fork_bases, an unmerged history skips instead of guessing.
+        self.assertEqual(hot.busy_file_edits(base_v1, head_v1), (None, []))
+        fork_base_cfg = with_upstream(fg_config.load_config(), fork_bases=(self.upstream_v1,))
+        with patch.object(fg_config, "load_config", return_value=fork_base_cfg):
             release, rows = hot.busy_file_edits(base_v1, head_v1)
-            self.assertEqual(release, "v1.0.0")
+            self.assertEqual(release, f"fork-base@{self.upstream_v1[:12]}")
             self.assertEqual(rows[0].path, "native.cpp")
             self.assertTrue(rows[0].over_budget())
             out = io.StringIO()

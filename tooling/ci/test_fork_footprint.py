@@ -168,6 +168,7 @@ class ForkFootprintTests(unittest.TestCase):
         self.assertIn("queue: max", consumer)
         build_workflow = (root / ".github/workflows/build.yml").read_text()
         self.assertIn("tooling-tests:", build_workflow)
+        self.assertIn("python3 tooling/ci/verify_vendored.py", build_workflow)
         self.assertIn("python3 -m unittest discover -s tooling/ci -p 'test_*.py' -v", build_workflow)
 
     def test_conflict_paths_preserve_spaces_and_remove_status_suffix(self):
@@ -233,7 +234,7 @@ class ForkFootprintTests(unittest.TestCase):
                                         "EXPECTED_BASE_SHA": base, "EXPECTED_HEAD_SHA": head}), \
                 patch.object(fp, "sticky_comment", return_value={"id": 1}) as post:
             self.assertEqual(fp.post_report("owner/repo", "7", base, head, encoded), {"id": 1})
-            post.assert_called_once_with(report, base, head)
+            post.assert_called_once_with(report, base, head, config=fp.get_config())
             with self.assertRaisesRegex(ValueError, "repository, pull request number"):
                 fp.post_report("other/repo", "7", base, head, encoded)
             with self.assertRaisesRegex(ValueError, "repository, pull request number"):
@@ -257,13 +258,13 @@ class ForkFootprintTests(unittest.TestCase):
         with patch.dict("os.environ", env), patch.object(fp, "sticky_comment", return_value={"id": 1}) as post:
             self.assertEqual(fp.main(["post-report", "--repository", "owner/repo", "--pr", "7",
                                       "--base", base, "--head", head]), 0)
-        post.assert_called_once_with(report, base, head)
+        post.assert_called_once_with(report, base, head, config=fp.get_config())
 
     def test_workflow_run_fork_fallback_uses_encoded_head_and_validates_live_pr(self):
         sha = "a" * 40; base = "b" * 40; merge = "c" * 40
         run = {"event": "pull_request", "id": 12, "head_sha": sha, "head_branch": "feature/a b",
                "head_repository": {"full_name": "fork-owner/repo"}}
-        pr = {"number": 7, "head": {"sha": sha, "repo": {"full_name": "fork-owner/repo"}},
+        pr = {"number": 7, "state": "open", "head": {"sha": sha, "repo": {"full_name": "fork-owner/repo"}},
               "base": {"sha": base, "repo": {"full_name": "owner/repo"}}}
         meta = {"run_id": 12, "run_head_sha": sha, "pr_number": 7, "base_sha": base,
                 "head_sha": sha, "merge_sha": merge}
@@ -393,6 +394,7 @@ class ForkFootprintTests(unittest.TestCase):
                   "upgrade_conflict_recurrence": [], "drift_intersection": [], "feature_collisions": []}
         with patch.object(fp, "baseline_upstreams", return_value={}), \
                 patch.object(fp, "paths_between", return_value=[]), \
+                patch.object(fp, "suspicious_upstream_trailers", return_value=[]), \
                 contextlib.redirect_stderr(io.StringIO()):
             body = fp.pr_markdown(report)
         self.assertIn("Base: `base-full-sha` · Head: `head-full-sha`", body)
@@ -447,7 +449,14 @@ class ForkFootprintTests(unittest.TestCase):
             target = root / "app/src/main/kotlin/dev/notune/transcribe/App.kt"
             target.parent.mkdir(parents=True)
             target.write_text("class App\n")
-            run("add", "."); run("commit", "-qm", "base"); base = run("rev-parse", "HEAD")
+            run("add", "."); run("commit", "-qm", "root")
+            run("branch", "upstream")
+            run("checkout", "-q", "upstream")
+            (root / "upstream-only.txt").write_text("up\n")
+            run("add", "."); run("commit", "-qm", "upstream commit")
+            run("checkout", "-q", "-")
+            run("merge", "--no-ff", "upstream", "-m", "Upstream v1\n\nUpstream: notune/android_transcribe_app v1")
+            base = run("rev-parse", "HEAD")
             target.write_text("class App { val x = 1 }\n")
             run("add", "."); run("commit", "-qm", "pr"); head = run("rev-parse", "HEAD")
 
@@ -458,14 +467,8 @@ class ForkFootprintTests(unittest.TestCase):
                 body = fp.pr_markdown(fp.entanglement(base, head, history_ref=base))
             self.assertIn("## Rebase burden: ? (advisory)", body)
             self.assertIn("Grade unavailable; see the log for the cause.", body)
-            self.assertIn("Upstream-owned files touched: **1**", body)
+            self.assertIn("Upstream files touched: **1**.", body)
             self.assertIn("boom\\nFAKE", stderr.getvalue())
-
-    def test_delta_stats_counts_only_exact_paths_from_numstat_and_hunk_metadata(self):
-        with patch.object(fp, "diff_numstat", return_value={"node": (2, 1), "node/child.kt": (90, 0)}), \
-                patch.object(fp, "diff_hunk_metadata", return_value=(3, {"node": 3}, {})) as hunks:
-            self.assertEqual(fp.upstream_delta_stats("base", "head", ["node"]), (3, 2))
-        hunks.assert_called_once_with("base", "head", ["node"], attr_source=None)
 
     def test_domain_assignment_is_stable_and_covers_unknown_paths(self):
         self.assertEqual(fp.domain("app/src/main/kotlin/im/collie/speechdog/ipc/CallerTrust.kt")[0], "D1")
@@ -482,9 +485,11 @@ class ForkFootprintTests(unittest.TestCase):
         upstream_tree = {
             "app/src/main/kotlin/dev/notune/transcribe/App.kt",
             "app/src/main/cpp/native.cpp",
+            "app/src/main/cpp/lock.cpp",
             "app/src/main/res/values/strings.xml",
             "app/build.gradle.kts",
             "gradle.properties",
+            "third_party/patches/transcribe.cpp.patch",
             "fastlane/metadata/android/en-US/title.txt",
             ".github/workflows/build.yml",
             "README.md",
@@ -522,7 +527,9 @@ class ForkFootprintTests(unittest.TestCase):
 
     def test_localized_string_detection_does_not_classify_build_properties(self):
         self.assertTrue(fp.is_string_path("app/src/main/res/values-fr/strings.xml"))
-        self.assertFalse(fp.is_string_path("app/src/main/res/values/strings.xml"))
+        self.assertTrue(fp.is_string_path("app/src/main/res/values-sv/strings2.xml"))
+        self.assertTrue(fp.is_string_path("app/src/main/res/values/plurals.xml"))
+        self.assertFalse(fp.is_string_path("app/src/main/res/values/colors.xml"))
         self.assertFalse(fp.is_string_path("app/src/main/resources/i18n/messages.properties"))
         self.assertFalse(fp.is_string_path("gradle.properties"))
 
@@ -760,8 +767,8 @@ class ForkFootprintTests(unittest.TestCase):
         upstream = {p_modified: b"up", p_pristine: b"up", p_reverted: b"up"}
         base = {p_modified: b"fork-v1", p_pristine: b"up", p_reverted: b"fork-v1", p_fork: b"fork"}
         head = {p_modified: b"fork-v2", p_pristine: b"fork-v1", p_reverted: b"up", p_fork: b"fork-v2"}
-        self.assertEqual(fp.drift_paths({p_modified, p_pristine, p_reverted, p_fork}, upstream, base, head), [p_modified])
-        self.assertEqual(fp.drift_paths({p_modified}, upstream, base, head, [{p_modified: b"fork-v2"}]), [])
+        self.assertEqual(fp.drift_paths({p_modified, p_pristine, p_reverted, p_fork}, upstream, base, head, single_upstream=True), [p_modified])
+        self.assertEqual(fp.drift_paths({p_modified}, upstream, base, head, [{p_modified: b"fork-v2"}], single_upstream=True), [])
 
     def test_pr_markdown_separates_fork_owned_and_upstream_owned_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -782,7 +789,14 @@ class ForkFootprintTests(unittest.TestCase):
             fastlane = root / "fastlane/metadata/android/en-US/title.txt"
             fastlane.parent.mkdir(parents=True)
             fastlane.write_text("SpeechDog\n")
-            run("add", "."); run("commit", "-qm", "base"); base = run("rev-parse", "HEAD")
+            run("add", "."); run("commit", "-qm", "root")
+            run("branch", "upstream")
+            run("checkout", "-q", "upstream")
+            (root / "upstream-only.txt").write_text("up\n")
+            run("add", "."); run("commit", "-qm", "upstream commit")
+            run("checkout", "-q", "-")
+            run("merge", "--no-ff", "upstream", "-m", "Upstream v1\n\nUpstream: notune/android_transcribe_app v1")
+            base = run("rev-parse", "HEAD")
 
             up_file.write_text("class App { val x = 1 }\n")
             fork_file.write_text("object CallerTrust { val y = 2 }\n")
@@ -790,9 +804,10 @@ class ForkFootprintTests(unittest.TestCase):
             run("add", "."); run("commit", "-qm", "pr"); head = run("rev-parse", "HEAD")
 
             body = fp.pr_markdown(fp.entanglement(base, head, history_ref=base))
-            self.assertIn("- Upstream-owned files touched: **1**; new hunks in those files: **1**, added lines: **1**.", body)
-            self.assertIn("- Fork-owned files touched: **2**; new hunks in those files: **2**, added lines: **2**.", body)
+            self.assertIn("- Upstream files touched: **1**. Estimated changes: **1 hunk, 1 replaced, +0 inserted, -0 deleted, 0 decision lines**.", body)
             self.assertIn("`app/src/main/kotlin/dev/notune/transcribe/App.kt`", body)
+            self.assertNotIn("`app/src/main/kotlin/im/collie/speechdog/ipc/CallerTrust.kt`", body)
+            self.assertNotIn("`fastlane/metadata/android/en-US/title.txt`", body)
 
     def test_manifest_and_dossier_follow_requested_head(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -812,7 +827,7 @@ class ForkFootprintTests(unittest.TestCase):
             report = fp.dossiers("HEAD", root / "dossier")
             self.assertEqual(report["head"], requested)
             self.assertEqual(set(report["domains"]), {f"D{i}" for i in range(1, 7)})
-            self.assertEqual(set(report["provenance_counts"]), set(fp.PROVENANCE_CLASSES))
+            self.assertEqual(set(report["provenance_counts"]), set(fp.provenance_classes(fp.get_config())))
             self.assertTrue((root / "dossier/index.json").is_file())
             self.assertTrue((root / "dossier/security-leads.json").is_file())
 

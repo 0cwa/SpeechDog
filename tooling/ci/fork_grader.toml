@@ -1,0 +1,133 @@
+# Canonical Collie fork-grader configuration for SpeechDog.
+# See docs/SOFT-FORK-ARCHITECTURE.md and tooling/ci/verify_vendored.py.
+
+repo_label = "SpeechDog"
+fork_owned_label = "SpeechDog-owned"
+provenance_prefix = "speechdog"
+comment_marker = "<!-- speechdog-fork-footprint -->"
+user_agent = "speechdog-fork-footprint"
+policy_check_name = "Fork footprint (advisory)"
+reasons_env = "SPEECHDOG_PR_BODY"
+docs_ref = "docs/SOFT-FORK-ARCHITECTURE.md"
+localization_advice = "keep SpeechDog strings in SpeechDog-owned resource files"
+
+[upstreams.upstream]
+repository = "notune/android_transcribe_app"
+display_name = "Upstream"
+trailers = [
+    "^Upstream: notune/android_transcribe_app[ \\t]+(.+)$",
+]
+# Intentionally empty: v1.0.1 (5fab747) and v1.0.2 (8ecd4c7 / 3dfcb4d3) are
+# recorded two-parent merge commits on main, and c7472bd hand-copied v1.0.1
+# linearly between v1.0.0 and 5fab747. Keep v1.0.0 only in pins as
+# "reachable_release" so pre-join histories never emit authoritative grades
+# against a stale base.
+fork_bases = []
+
+[[upstreams.upstream.pins]]
+ref = "v1.0.0"
+commit = "2e1239814d187845d907996437c5879f6b594d86"
+
+[hotspot]
+primary_lineage = "upstream"
+source_suffixes = [".kt", ".java", ".kts", ".cpp", ".cc", ".c", ".h", ".hpp", ".rs"]
+generated_path_regex = "^(?:gradle/verification-metadata\\.xml|.*/src/[^/]+/generated/.*)$"
+fork_owned_prefixes = [
+    "app/src/main/aidl/im/collie/",
+    "app/src/main/kotlin/im/collie/",
+    "app/src/test/kotlin/im/collie/",
+    "app/src/androidTest/kotlin/im/collie/",
+    "decoder/",
+    "rust/",
+    "fastlane/",
+    "tooling/",
+    ".github/",
+]
+fork_owned_paths = ["README.md", "NOTICE"]
+decision_regex = "\\b(?:if|when|switch|for|while|catch)\\s*\\(|\\bcase\\s|&&|\\|\\||\\?:"
+days = 180
+min_commits = 6
+max_busy_hunks = 3
+max_other_hunks = 6
+max_replaced = 9
+
+[paths]
+runtime_suffixes = [
+    ".java",
+    ".kt",
+    ".aidl",
+    ".cpp",
+    ".cc",
+    ".h",
+    ".hpp",
+    ".c",
+    ".rs",
+    ".toml",
+    ".sh",
+    ".xml",
+    ".gradle",
+    ".kts",
+    ".pro",
+    ".json",
+    ".properties",
+]
+runtime_exclude_prefixes = [
+    "docs/",
+    "design/",
+    "fastlane/",
+    "tooling/",
+    ".github/",
+    "app/src/main/assets/",
+]
+localization_regex = "(?:^|/)res/values[^/]*/(?:strings|plurals)[0-9]*\\.xml$"
+test_regex = "(?:^|/)(?:test|tests|__tests__|androidTest|testFixtures)/|[._]test\\.|\\.stories\\."
+non_code_advice_prefixes = ["fastlane/", "docs/"]
+non_code_advice_paths = ["README.md"]
+lockfile_paths = ["gradle/verification-metadata.xml"]
+lockfile_names = ["Cargo.lock"]
+security_regex = "(internet|permission|exported|isolatedProcess|binder|callingUid|certificate|signature|sha256|trust|credential|secret|token|crypto|encrypt|decrypt|intent|auth|pin|backup|keystore|flock|parcel)"
+manifest_filenames = [
+    "AndroidManifest.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "gradle.properties",
+    "libs.versions.toml",
+]
+catalog_paths = ["tooling/layers.toml", "tooling/features.toml"]
+
+[paths.domain_hints.D1]
+title = "IPC, Binder trust, and isolated workers"
+keywords = ["ipc", "aidl", "worker", "callertrust", "isolated", "binder", "lease", "session", "transcriptionservice"]
+
+[paths.domain_hints.D2]
+title = "Audio decoding, capture, and native JNI"
+keywords = ["decoder", "audio", "resampler", "symphonia", "cpp/", "jni", "native", "lock.cpp", "transcribe.cpp"]
+
+[paths.domain_hints.D3]
+title = "Speech engine, VAD, and model handling"
+keywords = ["engine", "model", "vad", "gguf", "speechmodel", "cpu"]
+
+[paths.domain_hints.D4]
+title = "Dictation, keyboard, recognizer, subtitles, and files"
+keywords = ["dictation", "keyboard", "recognizer", "subtitle", "files/", "fileservice", "filetranscriber", "filescreen", "panel", "clipboard", "ui/"]
+
+[paths.domain_hints.D5]
+title = "Manifest, permissions, resources, and build"
+keywords = ["manifest", "proguard", "build.gradle", "gradle", "strings.xml", "res/", "permissions"]
+
+[paths.domain_hints.D6]
+title = "Upstream merge seams and shared files"
+keywords = [""]
+
+[vendor]
+source_repo = "0cwa/collie-release-engineering"
+commit = "18101a455dcac543b6275750af233504cbf01255"
+
+[vendor.files]
+"backtest_rebase_grade.py" = "fe58fe8d44160cd0c030d8452dd1d13848f014f0ac6a2188ee717f21358b2978"
+"check_upstream_hotspots.py" = "2d4a12363572c4991d68f00d7d52ef457714151b77a75d7c10ec1e9ba62c542e"
+"fork_footprint.py" = "071e225054b4e850847e7209c0abbb0bb99ceea46477c563346c3b646cf950fe"
+"fork_grader_config.py" = "ca3bd61d5025c7c944180f6f8d9643eb32559d4fcaefbe5437fc7dcbeedc55c7"
+"rebase_baselines.py" = "3ccb16e158b3180a1ca573fb7ffa8e205f1501963335938c52be1259a8884b9f"
+"rebase_grade.py" = "07db9e6baffdf70b4cd080fab7e13994eeff67c74225bc0ba5849bd4d08af2f0"
+"verify_vendored.py" = "5bec9d18e99b3c9be26af24240fe3b25b339a93ed139834b76ecf3253d555b3a"
