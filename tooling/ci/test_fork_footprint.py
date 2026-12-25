@@ -395,6 +395,7 @@ class ForkFootprintTests(unittest.TestCase):
         with patch.object(fp, "baseline_upstreams", return_value={}), \
                 patch.object(fp, "paths_between", return_value=[]), \
                 patch.object(fp, "suspicious_upstream_trailers", return_value=[]), \
+                patch.object(fp, "untrailered_upstream_merges", return_value=[]), \
                 contextlib.redirect_stderr(io.StringIO()):
             body = fp.pr_markdown(report)
         self.assertIn("Base: `base-full-sha` · Head: `head-full-sha`", body)
@@ -500,7 +501,6 @@ class ForkFootprintTests(unittest.TestCase):
             "app/src/test/kotlin/im/collie/speechdog/ipc/CallerTrustTest.kt",
             "app/src/androidTest/kotlin/im/collie/speechdog/SpeechDogIsolatedTest.kt",
             "decoder/src/lib.rs",
-            "rust/src/lib.rs",
             "fastlane/metadata/android/en-US/title.txt",
             "tooling/ci/fork_footprint.py",
             ".github/workflows/build.yml",
@@ -524,6 +524,8 @@ class ForkFootprintTests(unittest.TestCase):
             with self.subTest(upstream=path):
                 self.assertFalse(fp.is_fork_owned(path))
                 self.assertTrue(fp.is_upstream_owned(path, upstream_tree))
+        self.assertTrue(fp.runtime_path("decoder/src/lib.rs"))
+        self.assertFalse(fp.runtime_path("decoder/vendor/symphonia-format-isomp4/src/lib.rs"))
 
     def test_localized_string_detection_does_not_classify_build_properties(self):
         self.assertTrue(fp.is_string_path("app/src/main/res/values-fr/strings.xml"))
