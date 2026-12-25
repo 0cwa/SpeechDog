@@ -49,7 +49,7 @@ SpeechDog ships as a single lightweight APK (~21 MB) **without a bundled speech 
 ## Features
 
 - **Voice input in any app:** voice panel triggered by the microphone button of keyboards, apps, and websites.
-- **Voice keyboard:** dedicated keyboard with a large record button, space, enter, backspace, and one-tap switch back.
+- **Voice keyboard:** dedicated keyboard with a large record button, space, enter, backspace, and switch back (inserts pending text first; double-tap to switch without it). Slide along the space bar to move the cursor, and from backspace to the left to delete words.
 - **Standard Android `RecognitionService`:** works with any app that calls Android's `SpeechRecognizer`.
 - **Collie IM voice-note transcription:** authenticated AIDL v1 companion service (`im.collie.speechdog.ipc.v1`) running AAC/M4A decoding and neural inference inside ephemeral `isolatedProcess` workers.
 - **Live subtitles:** real-time on-device captions for videos, podcasts, and other playing audio (Android 10+).
