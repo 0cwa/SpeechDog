@@ -1,28 +1,22 @@
-"""Reviewed historical upstream release pins; no network access during grading.
+# Copyright 2026 Collie contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Reviewed historical upstream release pins and fork bases; no network access.
 
-These are release commit identities read from SpeechDog's fork point.
-Reachability proves an ancestor, not an exact later imported snapshot after
-cherry-picks. Never treat a tag from the PR checkout or a newer non-ancestor
-as historical evidence.
+Pins and verified fork bases come from ``fork_grader.toml``. Reachability proves
+an ancestor, not an exact imported source snapshot. A commit listed in
+``fork_bases`` is treated as an exact pre-merge baseline (``source="fork_base"``);
+any other pin is treated as an unverified reachable snapshot
+(``source="reachable_release"``). Once recorded ``Upstream:`` merge commits
+exist, recorded merge parents take precedence and pins are not consulted.
 """
+from __future__ import annotations
+
 import subprocess
 
-# Verified historical upstream release commit in notune/android_transcribe_app (v1.0.0).
-# Used only when no recorded `Upstream:` merge commit exists in the target history.
-PINS = {
-    "upstream": (
-        ("v1.0.0", "2e1239814d187845d907996437c5879f6b594d86"),
-    ),
-}
-# Intentionally empty for SpeechDog: commit c7472bd hand-copied v1.0.1 linearly
-# between v1.0.0 and the recorded v1.0.1 ancestry join (5fab747). Keep v1.0.0
-# only in PINS as "reachable_release" so pre-join histories never emit
-# authoritative grades against a stale base.
-FORK_BASES = {}
-REPOSITORY = {"upstream": "notune/android_transcribe_app"}
+import fork_grader_config as fg_config
 
 
-def is_ancestor(fp, left, right):
+def is_ancestor(fp, left: str, right: str) -> bool:
     try:
         fp.git("merge-base", "--is-ancestor", left, right)
         return True
@@ -38,15 +32,47 @@ def is_ancestor(fp, left, right):
         raise
 
 
-def recover(fp, origin, kind, pins=None):
+def recover(fp, origin: str, kind: str, pins=None, *, fork_bases=None, repository=None, config=None):
     """Select the uniquely maximal reachable release; incomparable pins are ambiguous."""
-    candidates = [(tag, oid) for tag, oid in (PINS if pins is None else pins).get(kind, ())
-                  if is_ancestor(fp, oid, origin)]
-    maxima = [(tag, oid) for tag, oid in candidates
-              if not any(other != oid and is_ancestor(fp, oid, other) for _, other in candidates)]
+    if pins is None or fork_bases is None or repository is None:
+        cfg = config if config is not None else fg_config.load_config()
+        upstream = cfg.upstreams.get(kind)
+        if pins is None:
+            pin_entries = tuple((p.ref, p.commit) for p in upstream.pins) if upstream else ()
+            if upstream:
+                # Include fork bases that are not explicitly duplicated in pins.
+                known_oids = {oid for _, oid in pin_entries}
+                pin_entries += tuple(
+                    (f"fork-base@{oid[:12]}", oid)
+                    for oid in sorted(upstream.fork_bases)
+                    if oid not in known_oids
+                )
+        else:
+            pin_entries = tuple(pins.get(kind, ()))
+        if fork_bases is None:
+            base_oids = upstream.fork_bases if upstream else frozenset()
+        else:
+            base_oids = frozenset(fork_bases.get(kind, ())) if isinstance(fork_bases, dict) else frozenset(fork_bases)
+        repo_name = repository if repository is not None else (upstream.repository if upstream else "")
+    else:
+        pin_entries = tuple(pins.get(kind, ()))
+        base_oids = frozenset(fork_bases.get(kind, ())) if isinstance(fork_bases, dict) else frozenset(fork_bases)
+        repo_name = repository
+
+    candidates = [(tag, oid) for tag, oid in pin_entries if is_ancestor(fp, oid, origin)]
+    maxima = [
+        (tag, oid)
+        for tag, oid in candidates
+        if not any(other != oid and is_ancestor(fp, oid, other) for _, other in candidates)
+    ]
     if not maxima or len({oid for _, oid in maxima}) != 1:
         return None
     tag, oid = maxima[-1]
-    source = "fork_base" if oid in FORK_BASES.get(kind, ()) else "reachable_release"
-    return {"kind": kind, "repository": REPOSITORY[kind], "ref": tag, "upstream_parent": oid,
-            "source": source}
+    source = "fork_base" if oid.lower() in {b.lower() for b in base_oids} else "reachable_release"
+    return {
+        "kind": kind,
+        "repository": repo_name,
+        "ref": tag,
+        "upstream_parent": oid,
+        "source": source,
+    }

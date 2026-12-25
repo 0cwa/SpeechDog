@@ -4,7 +4,7 @@ SpeechDog (`im.collie.speechdog`) is a soft fork of [Offline Voice Input](https:
 
 ## Ownership boundary
 
-`tooling/ci/fork_footprint.py` defines the boundary between SpeechDog-owned and upstream-owned files (`FORK_OWNED_PREFIXES` / `FORK_OWNED_PATHS` and `UPSTREAM_OWNED_PREFIXES` / `UPSTREAM_OWNED_PATHS`).
+`tooling/ci/fork_grader.toml` configures the vendored canonical fork grader from `0cwa/collie-release-engineering` (`tools/fork-grader/`). `fork_owned_prefixes` and `fork_owned_paths` define the boundary between SpeechDog-owned and upstream-owned files, and `tooling/ci/verify_vendored.py` verifies the vendored scripts' SHA-256 hashes in CI.
 
 - **SpeechDog-owned (`im.collie.speechdog`):**
   - `app/src/main/aidl/im/collie/`, `app/src/main/kotlin/im/collie/`, `app/src/test/kotlin/im/collie/`, `app/src/androidTest/kotlin/im/collie/` — Collie AIDL v1 IPC service, caller certificate pinning, isolated worker orchestration, and tests.
@@ -29,7 +29,7 @@ When editing an upstream file, aim for a narrow hook rather than a broad rewrite
 | Files that conflicted in the latest upstream merge or changed in at least 6 upstream commits in the preceding 180 days | 3 | 9 |
 | Other source files (`.kt`, `.java`, `.kts`, `.cpp`, `.cc`, `.c`, `.h`, `.hpp`, `.rs`) in the upstream baseline tree | 6 | 9 |
 
-Generated paths and pull requests containing an upstream merge commit are exempt. The hotspot checker anchors its 180-day churn window to the latest recorded `Upstream:` merge commit on the base branch (`v1.0.1` on `main`, recorded at `5fab747`), falling back to the pinned `v1.0.0` commit (`2e1239814d187845d907996437c5879f6b594d86`) only on older histories without a recorded merge commit.
+Generated paths and pull requests containing an upstream merge commit are exempt. The hotspot checker anchors its 180-day churn window to the latest recorded `Upstream:` merge commit on the base branch (`v1.0.2` on `main`, recorded at `8ecd4c7` with upstream parent `3dfcb4d3`), skipping when no recorded merge commit exists because `fork_bases` is intentionally empty.
 
 For each file over budget, add a comparison block to the PR description with one line per field and at least 20 characters per field, with distinct answers across the four fields (no unfilled `<...>` placeholders):
 
@@ -53,18 +53,20 @@ Set `SPEECHDOG_PR_BODY` to test PR description comparison blocks locally.
 
 Every pull request receives an advisory **Rebase burden** grade from `.github/workflows/fork-footprint.yml` and `.github/workflows/fork-footprint-comment.yml`, powered by:
 
-- `tooling/ci/rebase_grade.py` — computes the `shadow-v1` grade using strict ceilings (a high-cost file cannot be averaged away by clean files).
-- `tooling/ci/rebase_baselines.py` — stores reviewed historical upstream release pins (`notune/android_transcribe_app` `v1.0.0` at `2e1239814d187845d907996437c5879f6b594d86` in `PINS`, with `FORK_BASES = {}`).
+- `tooling/ci/fork_grader.toml` — repository-specific configuration for the canonical vendored grader (single upstream `notune/android_transcribe_app`, `v1.0.0` in `pins`, empty `fork_bases`, path ownership, suffixes, localization regex, and pinned `[vendor.files]` SHA-256 hashes).
+- `tooling/ci/verify_vendored.py` — standalone SHA-256 verifier run in `.github/workflows/build.yml` (`tooling-tests` job).
+- `tooling/ci/rebase_grade.py` — computes the `shadow-v1` grade using strict ceilings (a high-cost file cannot be averaged away by clean files). It also accepts repeatable `--waiting-upstream LINEAGE=REF@SHA` flags (or `FORK_GRADER_WAITING_UPSTREAM`) for advisory live conflict replay and reports an ungraded `owned_coupling` summary without altering the `shadow-v1` grade.
+- `tooling/ci/rebase_baselines.py` — reads reviewed historical upstream release pins and `fork_bases` from `fork_grader.toml`.
 - `tooling/ci/check_upstream_hotspots.py` — counts hunks, replacements, deletions, decision lines, and upstream churn.
 - `tooling/ci/backtest_rebase_grade.py` — inspects recorded upstream merge resolutions (`--integrations`) and replays past PRs against later upstream upgrades.
 
-Grades run from **S** (no measured added upstream edits) to **F** (extensive upstream implementation changes), with **A+** for SpeechDog-owned runtime edits, generated files, or tiny upstream edits. Restoring an upstream file back toward upstream is not penalized as new debt. Localization edits matching `/res/values[^/]*/(?:strings|plurals)[0-9]*\.xml$` are tracked separately from source rewrites. For non-code text files (`README.md`, `fastlane/`, `docs/`, `*.md`, `*.txt`), the grader still counts them as real merge surface and suggests keeping fork text in one block instead of extracting code.
+Grades run from **S** (no measured added upstream edits) to **F** (extensive upstream implementation changes), with **A+** for SpeechDog-owned runtime edits, generated files, or tiny upstream edits. Restoring an upstream file back toward upstream is not penalized as new debt. Localization edits matching `(?:^|/)res/values[^/]*/(?:strings|plurals)[0-9]*\.xml$` are tracked separately from source rewrites. For non-code text paths configured in `fork_grader.toml` (`README.md`, `fastlane/`, `docs/`), the grader suggests keeping fork text in one block instead of extracting code.
 
 ### Recorded baseline and unverified pins
 
-SpeechDog tracks a single upstream (`notune/android_transcribe_app`). Commit `c7472bd` ported `v1.0.1` linearly, and `5fab747` (merged in PR #5) records the two-parent ancestry join with trailer `Upstream: notune/android_transcribe_app v1.0.1@7f919ed2a0dce90618c308ef85bcf9759f37a286`. All pull requests targeting `main` now have a `"recorded_merge"` baseline (`evidence_status == "full"`), with `confidence: low` until 3 recorded upgrades accumulate.
+SpeechDog tracks a single upstream (`notune/android_transcribe_app`). Commit `c7472bd` ported `v1.0.1` linearly, `5fab747` (merged in PR #5) records the two-parent ancestry join for `v1.0.1@7f919ed2a0dce90618c308ef85bcf9759f37a286`, and `8ecd4c7` (merged in PR #6) records the two-parent merge for `v1.0.2` (`3dfcb4d3075280d037f5c62c5be80f1171731e51`). All pull requests targeting `main` now have a `"recorded_merge"` baseline (`evidence_status == "full"`), with `confidence: low` until 3 recorded upgrades accumulate.
 
-For older histories with no recorded merge commit, `rebase_baselines.py` keeps `v1.0.0` only in `PINS` as `"reachable_release"` and leaves `FORK_BASES` empty (because `c7472bd` sits linearly between `v1.0.0` and `5fab747`). Only `"full"` and `"fork_base"` baselines emit authoritative `S`–`F` grades; `"recovered"` (`reachable_release`) pins degrade to `?` with an `estimated_grade` floor of `A` and are excluded from track records, `summarize()`, and `outcome_table()`. Shallow clones or histories without a verified ancestor baseline degrade to `?` (`unavailable`).
+For older histories with no recorded merge commit, `fork_grader.toml` keeps `v1.0.0` only in `pins` as `"reachable_release"` and leaves `fork_bases` empty (because `c7472bd` sits linearly between `v1.0.0` and `5fab747`). Only `"full"` and `"fork_base"` baselines emit authoritative `S`–`F` grades; `"recovered"` (`reachable_release`) pins degrade to `?` with an `estimated_grade` floor of `A` and are excluded from track records, `summarize()`, and `outcome_table()`. Shallow clones or histories without a verified ancestor baseline degrade to `?` (`unavailable`).
 
 ## Recording future upstream merges
 
