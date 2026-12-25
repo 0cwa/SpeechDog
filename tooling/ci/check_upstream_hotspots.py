@@ -26,8 +26,8 @@ from typing import NamedTuple
 UPSTREAM_REPOSITORY = "notune/android_transcribe_app"
 UPSTREAM_FORK_BASE = "2e1239814d187845d907996437c5879f6b594d86"
 UPSTREAM_FORK_BASE_REF = "v1.0.0"
-UPSTREAM_TRAILER_RE = re.compile(rf"^Upstream: {re.escape(UPSTREAM_REPOSITORY)} ", re.M)
-UPSTREAM_RELEASE_RE = re.compile(rf"^Upstream: {re.escape(UPSTREAM_REPOSITORY)} (.+)$", re.M)
+UPSTREAM_TRAILER_RE = re.compile(rf"^Upstream: {re.escape(UPSTREAM_REPOSITORY)}[ \t]+\S", re.M)
+UPSTREAM_RELEASE_RE = re.compile(rf"^Upstream: {re.escape(UPSTREAM_REPOSITORY)}[ \t]+(.+)$", re.M)
 SOURCE_SUFFIXES = (".kt", ".java", ".kts", ".cpp", ".cc", ".c", ".h", ".hpp", ".rs")
 REVIEW_INSTRUCTION = (
     "Implement the best overall option. Compare correctness, user experience, maintainability and upstream "

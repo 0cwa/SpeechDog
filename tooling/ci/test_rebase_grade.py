@@ -50,9 +50,31 @@ class GradeCeilings(unittest.TestCase):
 
     def test_pinned_fork_base_matches_fork_footprint(self):
         self.assertEqual(baselines.PINS["upstream"][0], ("v1.0.0", fp.UPSTREAM_FORK_BASE))
+        self.assertEqual(baselines.FORK_BASES, {})
         self.assertEqual(baselines.REPOSITORY["upstream"], "notune/android_transcribe_app")
         self.assertEqual(hot.UPSTREAM_FORK_BASE, fp.UPSTREAM_FORK_BASE)
         self.assertEqual(grade.lineage_kinds(fp), ("upstream",))
+
+    def test_non_code_text_advice_precedes_code_extraction(self):
+        for path in ("README.md", "fastlane/metadata/android/en-US/full_description.txt",
+                     "docs/releasing.md", "NOTICE.txt"):
+            advice = grade.path_advice([row(path=path, churn=10, prior_conflicts=2)])
+            self.assertEqual(advice, "keep fork text in one block; don't extract code")
+            rendered = grade.driver_lines(
+                {"drivers": [{"path": path, "grade": "C", "hunks": 1, "churn": 10, "prior_conflicts": 2}],
+                 "rows": {"upstream": [row(path=path, churn=10, prior_conflicts=2)]}},
+                fp.inline_code,
+            )
+            self.assertIn("Suggestion: keep fork text in one block; don't extract code.", rendered[0])
+            self.assertNotIn("keep the logic in a SpeechDog-owned file", rendered[0])
+        self.assertEqual(
+            grade.path_advice([row(path="app/src/main/kotlin/dev/notune/transcribe/App.kt", churn=10)]),
+            "upstream changes this file often; keep the logic in a SpeechDog-owned file and only a small hook here",
+        )
+        self.assertEqual(
+            grade.path_advice([row(path="fastlane/metadata/android/en-US/images/icon.png", opaque=True, churn=10)]),
+            "Git cannot show this change as text, so check it by hand",
+        )
 
     def test_restoration_is_not_new_debt(self):
         self.assertEqual(grade.grade_rows([row(restored=True, lines=1000, prior_conflicts=4)])["grade"], "S")
@@ -108,8 +130,8 @@ class GitFixture(unittest.TestCase):
         self.git("commit", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def test_single_upstream_pinned_base_emits_real_grades_with_low_confidence(self):
-        # Simulate SpeechDog's current 0-recorded-merge state using the pinned v1.0.0 base.
+    def test_reachable_release_degrades_and_fork_base_is_authoritative(self):
+        # Simulate a history with no recorded merge commits against a pinned base.
         self.git("switch", "-c", "no-merges", self.upstream_v1)
         self.write("Own.kt", "class Own {}\n")
         base_no_merge = self.commit("speechdog fork")
@@ -123,28 +145,42 @@ class GitFixture(unittest.TestCase):
         cpp_head = self.commit("native edit")
 
         pins = {"upstream": (("v1.0.0", self.upstream_v1),)}
-        with patch.object(baselines, "PINS", pins), patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+        with patch.object(baselines, "PINS", pins), \
+                patch.object(baselines, "FORK_BASES", {}), \
+                patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
             docs_result = grade.analyze(fp, base_no_merge, docs_head)
             edit_result = grade.analyze(fp, base_no_merge, edit_head)
             cpp_result = grade.analyze(fp, base_no_merge, cpp_head)
 
-        self.assertEqual(docs_result["grade"], "S")
+        self.assertEqual(docs_result["grade"], "?")
+        self.assertEqual(docs_result["observed_grade"], "S")
+        self.assertEqual(docs_result["estimated_grade"], "A")
         self.assertEqual(docs_result["evidence_status"], "recovered")
         self.assertEqual(docs_result["confidence"], "low")
-        self.assertIn("using pinned fork base v1.0.0 with no recorded upstream merge yet", docs_result["confidence_notes"])
+        self.assertEqual(docs_result["reason"], "Reachable release pin is not a verified exact fork base")
+        self.assertIn("Upstream release v1.0.0 is a reachable snapshot, not an exact recorded integration",
+                      docs_result["confidence_notes"])
         self.assertIn("0 recorded upstream upgrades, 3 needed", docs_result["confidence_notes"])
-        self.assertNotIn("estimated_grade", docs_result)
 
-        self.assertEqual(edit_result["grade"], "A+")
-        self.assertEqual(edit_result["lineages"]["upstream"]["grade"], "A+")
-        rendered = "\n".join(grade.render(edit_result, fp.inline_code))
-        self.assertIn("## Rebase burden: A+ (advisory)", rendered)
-        self.assertIn("Upstream v1.0.0: **A+**", rendered)
-        self.assertNotIn("~A or worse", rendered)
-        self.assertIn("- Confidence: low; using pinned fork base v1.0.0 with no recorded upstream merge yet; 0 recorded upstream upgrades, 3 needed.", rendered)
+        rendered_recovered = "\n".join(grade.render(edit_result, fp.inline_code))
+        self.assertEqual(edit_result["grade"], "?")
+        self.assertEqual(edit_result["estimated_grade"], "A")
+        self.assertIn("## Rebase burden: ~A or worse (estimate, advisory)", rendered_recovered)
+        self.assertIn("Upstream v1.0.0: **A+**", rendered_recovered)
 
-        self.assertEqual(cpp_result["grade"], "A")
+        self.assertEqual(cpp_result["grade"], "?")
+        self.assertEqual(cpp_result["observed_grade"], "A")
         self.assertEqual(cpp_result["lineages"]["upstream"]["grade"], "A")
+
+        with patch.object(baselines, "PINS", pins), \
+                patch.object(baselines, "FORK_BASES", {"upstream": frozenset({self.upstream_v1})}), \
+                patch.object(hot, "UPSTREAM_FORK_BASE", self.upstream_v1):
+            exact_edit = grade.analyze(fp, base_no_merge, edit_head)
+        self.assertEqual(exact_edit["grade"], "A+")
+        self.assertEqual(exact_edit["evidence_status"], "fork_base")
+        self.assertNotIn("estimated_grade", exact_edit)
+        self.assertIn("Upstream release v1.0.0 is a verified exact fork base, not a recorded merge commit",
+                      exact_edit["confidence_notes"])
 
     def test_missing_baseline_and_shallow_history_degrade_to_unknown(self):
         with patch.object(baselines, "PINS", {"upstream": ()}):
@@ -193,6 +229,8 @@ class GitFixture(unittest.TestCase):
             path.write_text(json.dumps(table))
             text = "\n".join(grade.render(result, fp.inline_code))
             self.assertIn("2 of 20 earlier PRs graded A+ added conflict work at the next upgrade (4 upgrades checked)", text)
+            self.assertIn("2 of 20 earlier PRs graded A+ added conflict work at the next upgrade (4 upgrades checked)",
+                          "\n".join(grade.render({**result, "evidence_status": "fork_base"})))
             self.assertNotIn("track record", "\n".join(grade.render({**result, "evidence_status": "recovered"})))
             path.write_text(json.dumps({**table, "rubric": "older"}))
             self.assertNotIn("track record", "\n".join(grade.render(result)))
@@ -246,17 +284,43 @@ class GitFixture(unittest.TestCase):
         merges = [json.loads(line)["merge"] for line in out.getvalue().splitlines()]
         self.assertEqual([(m["kind"], m["ref"]) for m in merges], [("upstream", "v2")])
 
-    def test_outcome_table_skips_recovered_baseline_rows(self):
+    def test_outcome_table_and_summary_skip_recovered_baseline_rows(self):
         def row_entry(pr, status, grade_value="A"):
             return {"pr": pr, "lineage": "upstream", "upgrade": "u1", "grade": grade_value,
                     "lineage_grade": grade_value, "evidence_status": status,
+                    "added": [], "shared_regions_changed": [], "shared_regions_unknown": [],
                     "magnitude": {"totals": {"new_paths": 0, "unknown_paths": 0}, "paths": []}}
 
-        table = backtest.outcome_table([
+        rows = [
             row_entry(1, "recovered", "A"),
             row_entry(2, "full", "A"),
-        ], "a" * 40)
-        self.assertEqual(table["lineages"]["upstream"]["grades"]["A"]["measured"], 1)
+            row_entry(3, "fork_base", "A"),
+        ]
+        table = backtest.outcome_table(rows, "a" * 40)
+        self.assertEqual(table["lineages"]["upstream"]["grades"]["A"]["measured"], 2)
+        summary = backtest.summarize(rows)
+        self.assertEqual(summary["ungraded"], 1)
+        self.assertEqual(summary["by_lineage_grade"]["A"]["pairs"], 2)
+
+    def test_ref_at_sha_trailer_parses_cleanly(self):
+        self.git("switch", "upstream")
+        self.write("UpstreamOnly.kt", "class UpstreamOnly { val v = 2 }\n")
+        up2 = self.commit("upstream v1.0.1")
+        self.git("switch", "main")
+        self.git("merge", "--no-ff", "-s", "ours", up2,
+                 "-m", f"Record upstream v1.0.1\n\nUpstream: notune/android_transcribe_app v1.0.1@{up2}")
+        merges = fp.upstream_merges("HEAD")
+        self.assertEqual(merges[0]["ref"], f"v1.0.1@{up2}")
+        self.assertEqual(merges[0]["upstream_parent"], up2)
+        self.assertEqual(hot.latest_upstream_release("HEAD")[:2], (up2, f"v1.0.1@{up2}"))
+        self.assertEqual(
+            grade.release({"baseline_evidence": {"upstream": {"ref": f"v1.0.1@{up2}"}}}, "upstream"),
+            " v1.0.1",
+        )
+        self.assertEqual(
+            grade.release({"baseline_evidence": {"upstream": {"ref": up2}}}, "upstream"),
+            f" {up2[:12]}",
+        )
 
     def test_backtest_single_upstream_replay_and_failure(self):
         out, err = io.StringIO(), io.StringIO()

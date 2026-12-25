@@ -23,6 +23,7 @@ UNAVAILABLE = "Grade unavailable; see the log for the cause"
 SHALLOW = ("Shallow history; fetch the full history first: "
            "`git fetch --unshallow --filter=blob:none origin`")
 LOCALIZATION_PATH = re.compile(r"/res/values[^/]*/(?:strings|plurals)[0-9]*\.xml$")
+NON_CODE_TEXT_PATH = re.compile(r"^(?:README\.md$|(?:fastlane|docs)/)|.*\.(?:md|txt)$", re.I)
 
 
 # Exceeding any limit applies the ceiling: paths, hunks, changed source lines,
@@ -133,11 +134,10 @@ def analyze(fp, base, head, cache=None):
         return {"grade": "?", "reason": "No verified reachable upstream baseline", "base": base, "head": head,
                 "lineages": {}, "baseline_evidence": {}, "evidence_status": "unavailable"}
 
-    all_present = set(refs) == set(expected_kinds)
-    recorded_full = all_present and all(e["source"] == "recorded_merge" for e in evidence.values())
-    # Single-upstream repos have an exact verified fork base before the first
-    # recorded merge commit, so emit real S-F grades with low confidence.
-    emit_exact = recorded_full or (len(expected_kinds) == 1 and all_present)
+    full = set(refs) == set(expected_kinds) and all(e["source"] == "recorded_merge" for e in evidence.values())
+    exact = set(refs) == set(expected_kinds) and all(
+        e["source"] in {"recorded_merge", "fork_base"} for e in evidence.values()
+    )
 
     def tree(ref):
         return cached(("tree", ref), lambda: tree_entries(fp, ref))
@@ -222,18 +222,22 @@ def analyze(fp, base, head, cache=None):
             notes.append(f"{lineage_label(kind)} baseline missing")
             continue
         if evidence[kind]["source"] == "reachable_release":
-            if len(expected_kinds) == 1:
-                notes.append(f"using pinned fork base {evidence[kind]['ref']} with no recorded {kind} merge yet")
-            else:
-                notes.append(f"{lineage_label(kind)} release {evidence[kind]['ref']} is a reachable snapshot, not an exact recorded integration")
+            notes.append(f"{lineage_label(kind)} release {evidence[kind]['ref']} is a reachable snapshot, not an exact recorded integration")
+        elif evidence[kind]["source"] == "fork_base":
+            notes.append(f"{lineage_label(kind)} release {evidence[kind]['ref']} is a verified exact fork base, not a recorded merge commit")
         if len(merges) < MIN_CONFIDENT_UPGRADES:
             notes.append(f"{len(merges)} recorded {kind} "
                          f"{'upgrade' if len(merges) == 1 else 'upgrades'}, {MIN_CONFIDENT_UPGRADES} needed")
-    if not emit_exact:
+    # Recorded merges and verified exact fork bases emit authoritative S-F grades.
+    # Unverified reachable release pins only prove ancestry and degrade to '?' with
+    # an estimated grade floor of A.
+    evidence_status = "full" if full else ("fork_base" if exact else "recovered")
+    if not exact:
         estimate = GRADES[max(GRADES.index(total["grade"]), GRADES.index("A"))]
+        reason = ("Incomplete integration provenance" if set(refs) != set(expected_kinds)
+                  else "Reachable release pin is not a verified exact fork base")
         total = {**total, "grade": "?", "estimated_grade": estimate,
-                 "observed_grade": total["grade"], "reason": "Incomplete integration provenance"}
-    evidence_status = "full" if recorded_full else ("recovered" if all_present else "partial")
+                 "observed_grade": total["grade"], "reason": reason}
     return {**total, "baseline_evidence": evidence,
             "evidence_status": evidence_status,
             "base": base, "head": head, "origin": origin, "rubric": RUBRIC,
@@ -362,14 +366,14 @@ def plural(count, noun):
 
 def track_record(report):
     """Say how earlier pull requests with the same grade turned out. Counts, not a forecast."""
-    if report.get("evidence_status") != "full" or not OUTCOMES_PATH.exists():
-        return []
     try:
         table = json.loads(OUTCOMES_PATH.read_text(encoding="utf-8"))
-        if table["rubric"] != report["rubric"]:
+        if report.get("evidence_status") not in {"full", "fork_base"} or table["rubric"] != report["rubric"]:
             return []
         lines = []
         for kind, lineage in report["lineages"].items():
+            if kind not in table.get("lineages", {}):
+                continue
             record = table["lineages"][kind]
             row = record["grades"].get(lineage["grade"], {"measured": 0, "more_work": 0})
             measured, more = int(row["measured"]), int(row["more_work"])
@@ -378,6 +382,8 @@ def track_record(report):
                     else f"too few earlier PRs graded {lineage['grade']} to compare ({measured})")
             lines.append(f"- {lineage_label(kind)} track record: {text}.")
         return lines
+    except FileNotFoundError:
+        return []
     except Exception as error:
         log_failure(error)
         return []
@@ -393,6 +399,8 @@ def path_advice(rows):
         return "keep SpeechDog strings in SpeechDog-owned resource files"
     if any(r["deleted_file"] for r in rows):
         return "upstream edits to this removed file will conflict; check its callers upstream"
+    if any(NON_CODE_TEXT_PATH.search(r["path"]) for r in rows):
+        return "keep fork text in one block; don't extract code"
     if any(r["prior_conflicts"] or r["churn"] >= hot.DEFAULT_MIN_COMMITS for r in rows):
         return "upstream changes this file often; keep the logic in a SpeechDog-owned file and only a small hook here"
     return None
@@ -415,8 +423,10 @@ def driver_lines(report, inline_code):
 
 
 def release(report, kind):
-    """Name the upstream release a lineage was compared with. Upgrade refs look like "v1.0.0" or "main@<commit>"."""
+    """Name the upstream release a lineage was compared with. Upgrade refs look like "v1.0.0" or "v1.0.1@<commit>"."""
     ref = report["baseline_evidence"].get(kind, {}).get("ref", "").split("@")[0]
+    if re.fullmatch(r"[0-9a-f]{40,64}", ref):
+        return f" {ref[:12]}"
     return f" {ref}" if re.fullmatch(r"[\w.-]{1,40}", ref) else ""
 
 

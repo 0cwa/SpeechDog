@@ -29,7 +29,7 @@ When editing an upstream file, aim for a narrow hook rather than a broad rewrite
 | Files that conflicted in the latest upstream merge or changed in at least 6 upstream commits in the preceding 180 days | 3 | 9 |
 | Other source files (`.kt`, `.java`, `.kts`, `.cpp`, `.cc`, `.c`, `.h`, `.hpp`, `.rs`) in the upstream baseline tree | 6 | 9 |
 
-Generated paths and pull requests containing an upstream merge commit are exempt. Until a recorded `Upstream:` merge commit exists, the hotspot checker anchors its 180-day churn window to SpeechDog's pinned `v1.0.0` fork base (`2e1239814d187845d907996437c5879f6b594d86`).
+Generated paths and pull requests containing an upstream merge commit are exempt. The hotspot checker anchors its 180-day churn window to the latest recorded `Upstream:` merge commit on the base branch (`v1.0.1` on `main`, recorded at `5fab747`), falling back to the pinned `v1.0.0` commit (`2e1239814d187845d907996437c5879f6b594d86`) only on older histories without a recorded merge commit.
 
 For each file over budget, add a comparison block to the PR description with one line per field and at least 20 characters per field, with distinct answers across the four fields (no unfilled `<...>` placeholders):
 
@@ -54,17 +54,17 @@ Set `SPEECHDOG_PR_BODY` to test PR description comparison blocks locally.
 Every pull request receives an advisory **Rebase burden** grade from `.github/workflows/fork-footprint.yml` and `.github/workflows/fork-footprint-comment.yml`, powered by:
 
 - `tooling/ci/rebase_grade.py` — computes the `shadow-v1` grade using strict ceilings (a high-cost file cannot be averaged away by clean files).
-- `tooling/ci/rebase_baselines.py` — stores reviewed canonical upstream fork-base pins (`notune/android_transcribe_app` `v1.0.0` at `2e1239814d187845d907996437c5879f6b594d86`).
+- `tooling/ci/rebase_baselines.py` — stores reviewed historical upstream release pins (`notune/android_transcribe_app` `v1.0.0` at `2e1239814d187845d907996437c5879f6b594d86` in `PINS`, with `FORK_BASES = {}`).
 - `tooling/ci/check_upstream_hotspots.py` — counts hunks, replacements, deletions, decision lines, and upstream churn.
 - `tooling/ci/backtest_rebase_grade.py` — inspects recorded upstream merge resolutions (`--integrations`) and replays past PRs against later upstream upgrades.
 
-Grades run from **S** (no measured added upstream edits) to **F** (extensive upstream implementation changes), with **A+** for SpeechDog-owned runtime edits, generated files, or tiny upstream edits. Restoring an upstream file back toward upstream is not penalized as new debt. Localization edits matching `/res/values[^/]*/(?:strings|plurals)[0-9]*\.xml$` are tracked separately from source rewrites.
+Grades run from **S** (no measured added upstream edits) to **F** (extensive upstream implementation changes), with **A+** for SpeechDog-owned runtime edits, generated files, or tiny upstream edits. Restoring an upstream file back toward upstream is not penalized as new debt. Localization edits matching `/res/values[^/]*/(?:strings|plurals)[0-9]*\.xml$` are tracked separately from source rewrites. For non-code text files (`README.md`, `fastlane/`, `docs/`, `*.md`, `*.txt`), the grader still counts them as real merge surface and suggests keeping fork text in one block instead of extracting code.
 
-### Single-upstream baseline before recorded merges
+### Recorded baseline and unverified pins
 
-SpeechDog tracks a single upstream (`notune/android_transcribe_app`). Upstream `v1.0.1` (`c7472bd`) was synced as a linear cherry-pick commit rather than a two-parent merge commit, so there are currently 0 recorded `Upstream:` merge commits on `main`.
+SpeechDog tracks a single upstream (`notune/android_transcribe_app`). Commit `c7472bd` ported `v1.0.1` linearly, and `5fab747` (merged in PR #5) records the two-parent ancestry join with trailer `Upstream: notune/android_transcribe_app v1.0.1@7f919ed2a0dce90618c308ef85bcf9759f37a286`. All pull requests targeting `main` now have a `"recorded_merge"` baseline (`evidence_status == "full"`), with `confidence: low` until 3 recorded upgrades accumulate.
 
-While no recorded merge commit exists, `rebase_grade.py` recovers the verified ancestor fork base (`v1.0.0`, `2e1239814d187845d907996437c5879f6b594d86`) from `tooling/ci/rebase_baselines.py` and still emits real `S`–`F` grades. Those grades carry `confidence: low` with notes stating that the pinned `v1.0.0` fork base is used with no recorded upstream merge yet and that 3 recorded upgrades are needed for moderate confidence. Shallow clones or histories without a verified ancestor baseline still degrade to `?` (`unavailable`).
+For older histories with no recorded merge commit, `rebase_baselines.py` keeps `v1.0.0` only in `PINS` as `"reachable_release"` and leaves `FORK_BASES` empty (because `c7472bd` sits linearly between `v1.0.0` and `5fab747`). Only `"full"` and `"fork_base"` baselines emit authoritative `S`–`F` grades; `"recovered"` (`reachable_release`) pins degrade to `?` with an `estimated_grade` floor of `A` and are excluded from track records, `summarize()`, and `outcome_table()`. Shallow clones or histories without a verified ancestor baseline degrade to `?` (`unavailable`).
 
 ## Recording future upstream merges
 
@@ -83,7 +83,7 @@ Merge upstream notune/android_transcribe_app <tag>
 Conflicts at merge time:
 - app/src/main/kotlin/dev/notune/transcribe/ui/Setup.kt (both modified)
 
-Upstream: notune/android_transcribe_app <tag>
+Upstream: notune/android_transcribe_app <tag>@<sha>
 ```
 
 Keep pull requests containing an upstream merge commit separate from unrelated feature work. The grader does not assign an `S`–`F` grade to upgrade PRs; instead it prints a runnable command to inspect the merge resolution against an automatic `git merge-tree` replay:

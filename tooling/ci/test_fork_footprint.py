@@ -338,14 +338,29 @@ class ForkFootprintTests(unittest.TestCase):
 
     def test_workflow_run_validation_skips_ambiguous_or_mismatched_pr(self):
         sha = "a" * 40
+        base = "b" * 40
+        merge = "c" * 40
         run = {"event": "pull_request", "id": 12, "head_sha": sha, "head_branch": "feature",
                "head_repository": {"full_name": "fork/repo"}}
         matching = {"number": 7, "head": {"sha": sha, "repo": {"full_name": "fork/repo"}},
                     "base": {"repo": {"full_name": "owner/repo"}}}
-        for prs in ([matching, matching], [dict(matching, number=8)], []):
+        for prs in ([matching, matching], [dict(matching, number=8)], [],
+                    [{"number": 7, "head": {"sha": sha, "repo": None}, "base": {"repo": {"full_name": "owner/repo"}}}]):
             with patch.object(fp, "urlopen", return_value=self.Response(prs)):
                 self.assertIsNone(fp.validate_workflow_run({"workflow_run": run}, {"pr_number": 7},
                                                            "owner/repo", "token"))
+        pr = {"number": 7, "head": {"sha": sha, "repo": {"full_name": "fork/repo"}},
+              "base": {"sha": base, "repo": {"full_name": "owner/repo"}}}
+        deleted_live_pr = {"number": 7, "head": {"sha": sha, "repo": None},
+                           "base": {"sha": base, "repo": {"full_name": "owner/repo"}}}
+        meta = {"run_id": 12, "run_head_sha": sha, "pr_number": 7, "base_sha": base,
+                "head_sha": sha, "merge_sha": merge}
+        with patch.object(fp, "REPO", Path(".")), \
+                patch.object(fp, "urlopen", side_effect=[self.Response([pr]), self.Response(deleted_live_pr)]), \
+                patch.object(fp, "git", return_value=b"false\n"), \
+                patch.object(fp.subprocess, "run"), \
+                patch.object(fp.subprocess, "check_output", side_effect=[merge + "\n", base + " " + sha]):
+            self.assertIsNone(fp.validate_workflow_run({"workflow_run": run}, meta, "owner/repo", "token"))
 
     def test_sticky_comment_skips_when_live_pr_shas_changed(self):
         response = self.Response({"head": {"sha": "new-head"}, "base": {"sha": "base-full-sha"}})
