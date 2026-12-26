@@ -45,6 +45,7 @@ SpeechDog ships as a single lightweight APK (~21 MB) **without a bundled speech 
 - **Package ID:** `im.collie.speechdog`
 - **APK signing certificate (SHA-256):** `391eb53010c70306c918f54d98df3a239680ab6b564ef7d2ada450334ef74962`
 - **Requirements:** Android 9 (API 28) or newer, 64-bit processor (`arm64-v8a` or `x86_64`)
+- **App languages:** English, German, Spanish, Catalan, French, Italian, Portuguese and Russian.
 
 ## Features
 
