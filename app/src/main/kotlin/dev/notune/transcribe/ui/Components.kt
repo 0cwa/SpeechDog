@@ -3,6 +3,7 @@ package dev.notune.transcribe.ui
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -93,7 +94,12 @@ fun Waveform(level: StateFlow<Float>, active: Boolean, modifier: Modifier = Modi
 /** A card with a title, one of the building blocks of all screens. */
 @Composable
 fun SectionCard(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainer, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = color) {
+    val border = if (MaterialTheme.colorScheme.background == Color.Black && color == MaterialTheme.colorScheme.surfaceContainer) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    } else {
+        null
+    }
+    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = color, border = border) {
         Column(Modifier.padding(vertical = 8.dp), content = content)
     }
 }

@@ -99,14 +99,33 @@ fun isAppDark(): Boolean {
     }
 }
 
+@Composable
+fun isAppPureBlack(): Boolean {
+    val pureBlack by LocalContext.current.app.settings.pureBlack.flow.collectAsStateWithLifecycle()
+    return pureBlack
+}
+
+internal fun ColorScheme.withPureBlack(): ColorScheme = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceDim = Color.Black,
+    surfaceContainerLowest = Color.Black,
+)
+
 /** The look of every screen, the panel, the keyboard and the subtitles. */
 @Composable
-fun AppTheme(dark: Boolean = isAppDark(), dynamicColor: Boolean = false, content: @Composable () -> Unit) {
+fun AppTheme(
+    dark: Boolean = isAppDark(),
+    pureBlack: Boolean = isAppPureBlack(),
+    dynamicColor: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
-    val colors: ColorScheme = when {
+    val baseColors: ColorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         dark -> DarkColors
         else -> LightColors
     }
+    val colors = if (dark && pureBlack) baseColors.withPureBlack() else baseColors
     MaterialTheme(colorScheme = colors, shapes = AppShapes, typography = AppTypography, content = content)
 }
