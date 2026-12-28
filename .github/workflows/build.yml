@@ -1,13 +1,19 @@
 name: Build
 
-# Every push is built and tested. A new app.versionName on main is released:
-# the workflow makes the tag, signs everything and attaches it to a GitHub release.
-# A branch "release/..." gives the same signed files as a trial, without publishing them.
+# Every push and pull request is built and tested.
+# Signed releases run only on explicit version tags (v* / speechdog-v*) or workflow_dispatch,
+# require RELEASE_CERTIFICATE_SHA256 verification, and publish as a draft until verified.
 on:
   push:
     branches: [main, 'release/**']
+    tags: ['v*', 'speechdog-v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      create_draft_release:
+        description: Create a draft GitHub Release (default false uploads signed artifact only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,63 +44,98 @@ jobs:
     timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
       sign: ${{ steps.version.outputs.sign }}
       publish: ${{ steps.version.outputs.publish }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
       - name: Install Rust Android targets and test decoder
         run: |
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo test --locked --manifest-path decoder/Cargo.toml
-      - name: Is this a new version?
+      - name: Resolve version and release gating
         id: version
+        env:
+          CREATE_DRAFT_RELEASE: ${{ inputs.create_draft_release || false }}
         run: |
           version=$(sed -n 's/^app.versionName=//p' gradle.properties)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          sign=false publish=false
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+          sign=false
+          publish=false
+          tag="v$version"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            sign=true
             case "$GITHUB_REF" in
-              refs/heads/release/*) sign=true ;;
-              refs/heads/main) git rev-parse -q --verify "refs/tags/v$version" > /dev/null || sign=true publish=true ;;
+              "refs/tags/v$version"|"refs/tags/speechdog-v$version")
+                tag="${GITHUB_REF#refs/tags/}"
+                publish=true
+                ;;
+              refs/tags/v*|refs/tags/speechdog-v*)
+                echo "Tag $GITHUB_REF does not match app.versionName=$version" >&2
+                exit 1
+                ;;
+              *)
+                if [ "$CREATE_DRAFT_RELEASE" = true ]; then
+                  publish=true
+                fi
+                ;;
+            esac
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            case "$GITHUB_REF" in
+              "refs/tags/v$version"|"refs/tags/speechdog-v$version")
+                tag="${GITHUB_REF#refs/tags/}"
+                sign=true
+                publish=true
+                ;;
+              refs/tags/v*|refs/tags/speechdog-v*)
+                echo "Tag $GITHUB_REF does not match app.versionName=$version" >&2
+                exit 1
+                ;;
             esac
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sign=$sign" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
       - name: Test and check
         run: ./gradlew :app:testFdroidDebugUnitTest :app:lintFdroidDebug :app:assembleFdroidDebug
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: debug-apk
           path: app/build/outputs/apk/fdroid/debug/*.apk
 
   release:
     needs: test
-    if: needs.test.outputs.sign == 'true'
+    if: >-
+      needs.test.outputs.sign == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' &&
+        (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/speechdog-v'))))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.test.outputs.version }}
+      RELEASE_TAG: ${{ needs.test.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
       - name: Install Rust Android targets
         run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Build and sign
@@ -104,25 +145,36 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "Release signing secrets (KEYSTORE_BASE64, STORE_PASS, KEY_ALIAS, KEY_PASS) are required" >&2
+            exit 1
+          fi
           export KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
           trap 'rm -f "$KEYSTORE_FILE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
           ./gradlew --no-configuration-cache :app:assembleFdroidRelease
-      - name: Collect the files
+      - name: Verify certificate, permissions, and checksums
         env:
           CERTIFICATE: ${{ secrets.RELEASE_CERTIFICATE_SHA256 }}
         run: |
-          mkdir dist
+          if [ -z "$CERTIFICATE" ]; then
+            echo "RELEASE_CERTIFICATE_SHA256 must be set when signing a release" >&2
+            exit 1
+          fi
+          expected_cert=$(printf '%s' "$CERTIFICATE" | tr '[:upper:]' '[:lower:]' | tr -d ':')
+          if ! grep -Eq '^[0-9a-f]{64}$' <<< "$expected_cert"; then
+            echo "RELEASE_CERTIFICATE_SHA256 must be a 64-character hex SHA-256 digest" >&2
+            exit 1
+          fi
+          mkdir -p dist
           cp app/build/outputs/apk/fdroid/release/app-fdroid-release.apk "dist/speechdog-$VERSION.apk"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           for apk in dist/*.apk; do
-            if [ -n "$CERTIFICATE" ]; then
-              # Android only installs an update that has the same certificate as the version before.
-              certificates=$("$apksigner" verify --print-certs "$apk")
-              if ! grep -q "SHA-256 digest: $CERTIFICATE" <<< "$certificates"; then
-                echo "Signed with another key than the earlier releases" >&2
-                exit 1
-              fi
+            # Android only installs an update that has the same certificate as earlier releases.
+            certificates=$("$apksigner" verify --print-certs "$apk" | tr '[:upper:]' '[:lower:]')
+            if ! grep -Eq "sha-256 digest:[[:space:]]*$expected_cert\$" <<< "$certificates"; then
+              echo "Signed with another key than the earlier releases" >&2
+              exit 1
             fi
             permissions=$("$(dirname "$apksigner")/aapt2" dump permissions "$apk")
             if grep -q 'android.permission.INTERNET' <<< "$permissions"; then
@@ -133,13 +185,13 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS)
       - name: Keep the files of a trial
         if: needs.test.outputs.publish != 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
           path: dist
           compression-level: 0
           retention-days: 7
-      - name: Publish
+      - name: Publish draft release
         if: needs.test.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,4 +202,8 @@ jobs:
             code=$(sed -n 's/^app.versionCode=//p' gradle.properties)
             notes="fastlane/metadata/android/en-US/changelogs/$code.txt"
           fi
-          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$notes"
+          if [ ! -f "$notes" ]; then
+            echo "Release notes file not found for version $VERSION" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/* --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$notes"
