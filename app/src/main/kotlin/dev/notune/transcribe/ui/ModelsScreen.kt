@@ -235,6 +235,7 @@ private fun ImportRow(import: ModelImport, state: ModelImport.State, onPick: () 
                         ModelImport.Problem.NO_SPACE -> R.string.import_no_space
                         ModelImport.Problem.NOT_A_MODEL -> R.string.import_not_a_model
                         ModelImport.Problem.INCOMPLETE -> R.string.import_incomplete
+                        ModelImport.Problem.CHECKSUM_MISMATCH -> R.string.import_checksum_mismatch
                         ModelImport.Problem.NO_SPEECH_MODEL -> R.string.import_no_speech_model
                         ModelImport.Problem.DOES_NOT_RUN -> R.string.import_does_not_run
                     },

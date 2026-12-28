@@ -56,7 +56,7 @@ internal class TranscriptionSession(
     private val onSlotReleased: (Boolean) -> Unit,
     private val onFinished: () -> Unit,
 ) {
-    private val audio = AudioBuffer(source)
+    private val audio = AudioBuffer(source, context.cacheDir)
     private val lock = Any()
     private val terminalLock = Any()
     private val ended = AtomicBoolean(false)

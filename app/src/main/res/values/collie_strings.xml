@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 Collie contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="pure_black">Pure black</string>
+    <string name="pure_black_text">Use true black backgrounds in dark mode</string>
+    <string name="import_checksum_mismatch">The model checksum does not match. Download it again from a trusted source.</string>
+</resources>

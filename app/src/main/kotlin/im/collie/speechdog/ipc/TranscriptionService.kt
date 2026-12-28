@@ -42,8 +42,12 @@ class TranscriptionService : Service() {
             requireAuthorizedCaller()
             val selected = app.models.selected()
             val sessionActive = synchronized(sessionLock) { active != null }
-            val info = if (selected != null && !sessionActive) {
-                runBlocking { withTimeoutOrNull(10_000L) { app.models.info(selected) } }
+            val info = if (selected != null) {
+                app.models.cachedInfo(selected) ?: if (!sessionActive) {
+                    runBlocking { withTimeoutOrNull(10_000L) { app.models.info(selected) } }
+                } else {
+                    null
+                }
             } else {
                 null
             }

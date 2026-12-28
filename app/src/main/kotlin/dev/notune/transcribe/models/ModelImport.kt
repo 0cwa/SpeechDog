@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import dev.notune.transcribe.engine.Engine
+import im.collie.speechdog.models.ModelIntegrity
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -30,7 +31,7 @@ class ModelImport(
     private val engine: Engine,
     private val scope: CoroutineScope,
 ) {
-    enum class Problem { CANNOT_READ, NO_SPACE, NOT_A_MODEL, INCOMPLETE, NO_SPEECH_MODEL, DOES_NOT_RUN }
+    enum class Problem { CANNOT_READ, NO_SPACE, NOT_A_MODEL, INCOMPLETE, CHECKSUM_MISMATCH, NO_SPEECH_MODEL, DOES_NOT_RUN }
 
     sealed interface State {
         data object Idle : State
@@ -153,6 +154,11 @@ class ModelImport(
         _state.value = State.Checking(title)
         val known = Catalog.byFileName(ModelStore.idFor(name))
         if (known != null && file.length() < known.size) return State.Failed(Problem.INCOMPLETE)
+        val expectedSha256 = known?.sha256
+        val ctx = coroutineContext
+        if (expectedSha256 != null && !ModelIntegrity.verifySha256(file, expectedSha256) { ctx.ensureActive() }) {
+            return State.Failed(Problem.CHECKSUM_MISMATCH)
+        }
         engine.releaseMemory()  // two models at once are too much for many phones
         return when (ModelCheckService.check(context, file.path)) {
             ModelCheckService.Verdict.GOOD -> null

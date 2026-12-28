@@ -2,6 +2,7 @@ package dev.notune.transcribe.models
 
 import androidx.annotation.StringRes
 import dev.notune.transcribe.R
+import im.collie.speechdog.models.ModelIntegrity
 
 /** A model that we know works well, with a direct link to its file. */
 data class CatalogModel(
@@ -13,6 +14,7 @@ data class CatalogModel(
     val languages: List<String>,
     @StringRes val strength: Int,
     val license: String,
+    val sha256: String? = ModelIntegrity.catalogSha256(fileName),
 ) {
     val url: String get() = "https://huggingface.co/handy-computer/$repository/resolve/main/$fileName"
 }
