@@ -15,6 +15,7 @@ import java.io.InputStream
 internal object BoundedCopy {
     const val MAX_SHARED_AUDIO_BYTES = 512L * 1024L * 1024L
     const val SPARE_CACHE_BYTES = 100L * 1024L * 1024L
+    internal const val SPACE_CHECK_INTERVAL_BYTES = 1024L * 1024L
 
     @Throws(IOException::class)
     fun copyToFile(
@@ -31,16 +32,17 @@ internal object BoundedCopy {
         }
         val parent = target.parentFile ?: target
         parent.mkdirs()
-        val free = usableSpaceProvider(parent) - spareBytes
-        if (free <= 0L) {
+        val initialFree = usableSpaceProvider(parent) - spareBytes
+        if (initialFree <= 0L) {
             throw IOException("Not enough free cache space for shared audio")
         }
-        if (declaredLength > 0L && declaredLength > free) {
-            throw IOException("Not enough free cache space for declared audio ($declaredLength > $free)")
+        if (declaredLength > 0L && declaredLength > initialFree) {
+            throw IOException("Not enough free cache space for declared audio ($declaredLength > $initialFree)")
         }
-        val cap = minOf(maxBytes, free)
         val buffer = ByteArray(64 * 1024)
         var copied = 0L
+        var bytesSinceSpaceCheck = 0L
+        var allowedRemaining = minOf(maxBytes, initialFree)
         var completed = false
         try {
             target.outputStream().use { output ->
@@ -48,11 +50,24 @@ internal object BoundedCopy {
                     checkActive()
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (count > cap - copied) {
-                        throw IOException("Shared audio exceeds cache limit ($cap bytes)")
+                    if (bytesSinceSpaceCheck >= SPACE_CHECK_INTERVAL_BYTES) {
+                        val currentFree = usableSpaceProvider(parent) - spareBytes
+                        if (currentFree <= 0L) {
+                            throw IOException("Not enough free cache space for shared audio")
+                        }
+                        allowedRemaining = minOf(maxBytes - copied, currentFree)
+                        bytesSinceSpaceCheck = 0L
+                    }
+                    if (count > allowedRemaining) {
+                        if (copied + count > maxBytes) {
+                            throw IOException("Shared audio exceeds cache limit ($maxBytes bytes)")
+                        }
+                        throw IOException("Not enough free cache space for shared audio")
                     }
                     output.write(buffer, 0, count)
                     copied += count
+                    allowedRemaining -= count
+                    bytesSinceSpaceCheck += count
                 }
             }
             completed = true

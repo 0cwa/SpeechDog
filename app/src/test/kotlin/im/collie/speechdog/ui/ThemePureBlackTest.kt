@@ -5,7 +5,9 @@
 package im.collie.speechdog.ui
 
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import dev.notune.transcribe.ui.topAppBarScrolledContainerColor
 import dev.notune.transcribe.ui.withPureBlack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -40,5 +42,10 @@ class ThemePureBlackTest {
         assertEquals(base.surfaceContainerHighest, pureBlack.surfaceContainerHighest)
         assertEquals(base.outlineVariant, pureBlack.outlineVariant)
         assertNotEquals(Color.Black, pureBlack.surfaceContainer)
+
+        assertEquals(Color.Black, pureBlack.topAppBarScrolledContainerColor())
+        assertEquals(base.surfaceContainer, base.topAppBarScrolledContainerColor())
+        val light = lightColorScheme(surfaceContainer = Color(0xFFF4E9DC))
+        assertEquals(light.surfaceContainer, light.topAppBarScrolledContainerColor())
     }
 }

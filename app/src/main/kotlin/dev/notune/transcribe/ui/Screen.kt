@@ -51,7 +51,7 @@ fun ScreenFrame(
                 },
                 actions = { actions() },
                 scrollBehavior = scroll,
-                colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
+                colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = MaterialTheme.colorScheme.topAppBarScrolledContainerColor()),
             )
         },
         contentWindowInsets = WindowInsets.safeDrawing,

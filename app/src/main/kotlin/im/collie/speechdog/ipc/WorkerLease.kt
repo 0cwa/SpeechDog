@@ -23,6 +23,12 @@ internal object WorkerLease {
     @JvmStatic
     private external fun tryExclusiveLock(fd: Int): Boolean
 
+    @JvmStatic
+    external fun nativeGetFlags(fd: Int): Int
+
+    @JvmStatic
+    external fun nativeSetFlags(fd: Int, flags: Int): Int
+
     @Throws(IOException::class)
     fun acquire(context: Context): ParcelFileDescriptor {
         val directory = context.noBackupFilesDir ?: throw IOException("Worker lease directory unavailable")

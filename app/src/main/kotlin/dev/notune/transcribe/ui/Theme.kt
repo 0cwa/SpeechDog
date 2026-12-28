@@ -112,6 +112,9 @@ internal fun ColorScheme.withPureBlack(): ColorScheme = copy(
     surfaceContainerLowest = Color.Black,
 )
 
+internal fun ColorScheme.topAppBarScrolledContainerColor(): Color =
+    if (background == Color.Black) surface else surfaceContainer
+
 /** The look of every screen, the panel, the keyboard and the subtitles. */
 @Composable
 fun AppTheme(

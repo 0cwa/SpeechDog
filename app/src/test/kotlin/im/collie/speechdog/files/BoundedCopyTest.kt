@@ -8,6 +8,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -95,6 +96,40 @@ class BoundedCopyTest {
                 assertTrue(e.message.orEmpty().contains("limit"))
             }
             assertFalse("Partial shared-audio copy must be deleted on failure", target.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun abortsAndDeletesPartialFileWhenFreeSpaceDropsMidCopy() {
+        val dir = Files.createTempDirectory("speechdog-copy-space-drop").toFile()
+        try {
+            val target = File(dir, "shared-audio")
+            val payload = ByteArray(3 * 1024 * 1024) { (it % 199).toByte() }
+            val spaceChecks = AtomicInteger(0)
+            try {
+                BoundedCopy.copyToFile(
+                    input = ByteArrayInputStream(payload),
+                    target = target,
+                    declaredLength = -1L,
+                    maxBytes = 10 * 1024 * 1024L,
+                    spareBytes = BoundedCopy.SPARE_CACHE_BYTES,
+                    usableSpaceProvider = {
+                        // Initial check + 1 MiB check pass; 2 MiB check drops below 100 MiB reserve.
+                        if (spaceChecks.getAndIncrement() < 2) {
+                            BoundedCopy.SPARE_CACHE_BYTES + 20 * 1024 * 1024L
+                        } else {
+                            BoundedCopy.SPARE_CACHE_BYTES - 1024L
+                        }
+                    },
+                )
+                fail("Expected mid-copy free space check to abort")
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty().contains("space"))
+            }
+            assertTrue(spaceChecks.get() >= 3)
+            assertFalse("Partial shared-audio copy must be deleted after space drop", target.exists())
         } finally {
             dir.deleteRecursively()
         }
