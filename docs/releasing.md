@@ -14,7 +14,7 @@ To test a signed build before tagging, run `workflow_dispatch` manually on `refs
 
 Signing requires the protected `release` GitHub Environment (used by the `release` job; configure it in GitHub Settings to allow only `main` and release tags, with required reviewers) holding these GitHub Actions secrets: `KEYSTORE_BASE64` (the keystore, `base64 -w0`), `STORE_PASS`, `KEY_ALIAS`, `KEY_PASS`, and `RELEASE_CERTIFICATE_SHA256` (mandatory 64-hex SHA-256 certificate digest; builds fail closed if missing or mismatched).
 
-Before any **signed release** artifact (`signed` workflow artifact or draft release asset) is uploaded or published, the workflow verifies that `apksigner verify --print-certs` exits `0` with exactly one signer certificate matching `RELEASE_CERTIFICATE_SHA256` and that the APK has no `INTERNET` permission (the `test` job uploads the unsigned `debug-apk` artifact separately).
+Before any **signed release** artifact (`signed` workflow artifact or draft release asset) is uploaded or published, the workflow verifies that `apksigner verify --print-certs` exits `0` with exactly one signer certificate matching `RELEASE_CERTIFICATE_SHA256` and that the APK has no `INTERNET` permission (the `test` job uploads the debug-signed `debug-apk` artifact separately).
 
 ## Google Play
 

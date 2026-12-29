@@ -69,7 +69,6 @@ internal class AudioBuffer private constructor(
     private var readerThread: Thread? = null
     private var readerFinished = false
     private var readerError: Throwable? = null
-    private var activeStaging: StagingBuffer? = null
     private var activeWritable: ByteBuffer? = null
     private var activeMemory: SharedMemory? = null
     private var resultMemory: SharedMemory? = null
@@ -250,68 +249,58 @@ internal class AudioBuffer private constructor(
         totalDeadlineNs: Long,
         lastProgressNs: AtomicLong,
     ) {
-        val staging = StagingBuffer(cacheDir)
-        synchronized(bufferLock) {
-            if (disposed || revoked.get()) {
-                staging.close()
-                throw IOException("Audio revoked")
-            }
-            activeStaging = staging
-        }
-        readLoop(
-            stallTimeoutMs = stallTimeoutMs,
-            totalDeadlineNs = totalDeadlineNs,
-            revoked = revoked,
-            nanoTime = nanoTime,
-            lastProgressNs = lastProgressNs,
-            pollSlice = ops::pollReadable,
-            readChunk = ops::readChunk,
-        ) { chunk, count ->
-            synchronized(bufferLock) {
-                if (disposed || revoked.get()) throw IOException("Audio revoked")
+        StagingBuffer(cacheDir).use { staging ->
+            readLoop(
+                stallTimeoutMs = stallTimeoutMs,
+                totalDeadlineNs = totalDeadlineNs,
+                revoked = revoked,
+                nanoTime = nanoTime,
+                lastProgressNs = lastProgressNs,
+                pollSlice = ops::pollReadable,
+                readChunk = ops::readChunk,
+            ) { chunk, count ->
+                if (revoked.get()) throw IOException("Audio revoked")
                 staging.write(chunk, 0, count)
             }
-        }
-        val total = synchronized(bufferLock) {
-            if (disposed || revoked.get()) throw IOException("Audio revoked")
-            staging.size
-        }
-        if (total == 0) throw IOException("Empty audio")
-        val created = SharedMemory.create("speechdog-audio", total)
-        val writable = try {
-            created.mapReadWrite()
-        } catch (t: Throwable) {
-            try {
-                created.close()
-            } catch (_: Throwable) {
-            }
-            throw t
-        }
-        synchronized(bufferLock) {
-            if (disposed || revoked.get()) {
-                try {
-                    SharedMemory.unmap(writable)
-                } catch (_: Throwable) {
-                }
+            if (revoked.get()) throw IOException("Audio revoked")
+            val total = staging.size
+            if (total == 0) throw IOException("Empty audio")
+            val created = SharedMemory.create("speechdog-audio", total)
+            val writable = try {
+                created.mapReadWrite()
+            } catch (t: Throwable) {
                 try {
                     created.close()
                 } catch (_: Throwable) {
                 }
-                throw IOException("Audio revoked")
+                throw t
             }
-            activeMemory = created
-            activeWritable = writable
-        }
-        synchronized(bufferLock) {
-            if (disposed || revoked.get()) throw IOException("Audio revoked")
-            staging.copyTo(writable, revoked)
-        }
-        synchronized(bufferLock) {
-            if (disposed || revoked.get()) throw IOException("Audio revoked")
-            activeWritable = null
-            SharedMemory.unmap(writable)
-            activeStaging = null
-            staging.close()
+            synchronized(bufferLock) {
+                if (disposed || revoked.get()) {
+                    try {
+                        SharedMemory.unmap(writable)
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        created.close()
+                    } catch (_: Throwable) {
+                    }
+                    throw IOException("Audio revoked")
+                }
+                activeMemory = created
+                activeWritable = writable
+            }
+            staging.copyTo(revoked) { chunk, count ->
+                synchronized(bufferLock) {
+                    if (disposed || revoked.get()) throw IOException("Audio revoked")
+                    writable.put(chunk, 0, count)
+                }
+            }
+            synchronized(bufferLock) {
+                if (disposed || revoked.get()) throw IOException("Audio revoked")
+                activeWritable = null
+                SharedMemory.unmap(writable)
+            }
         }
     }
 
@@ -325,24 +314,17 @@ internal class AudioBuffer private constructor(
     }
 
     private fun disposeActiveBuffers() {
-        val stagingToClose: StagingBuffer?
         val writableToUnmap: ByteBuffer?
         val memoryToClose: SharedMemory?
         val resultToClose: SharedMemory?
         synchronized(bufferLock) {
             disposed = true
-            stagingToClose = activeStaging
-            activeStaging = null
             writableToUnmap = activeWritable
             activeWritable = null
             memoryToClose = activeMemory
             activeMemory = null
             resultToClose = resultMemory
             resultMemory = null
-        }
-        try {
-            stagingToClose?.close()
-        } catch (_: Throwable) {
         }
         if (writableToUnmap != null) {
             try {
@@ -514,20 +496,34 @@ internal class AudioBuffer private constructor(
 
         @Throws(IOException::class)
         fun copyTo(dest: ByteBuffer, revoked: AtomicBoolean) {
+            copyTo(revoked) { chunk, count -> dest.put(chunk, 0, count) }
+        }
+
+        @Throws(IOException::class)
+        fun copyTo(revoked: AtomicBoolean, writeChunk: (ByteArray, Int) -> Unit) {
             val file = raf
             if (file != null) {
-                val channel = file.channel
-                channel.position(0L)
-                while (dest.hasRemaining()) {
-                    if (revoked.get()) throw IOException("Audio revoked")
-                    val n = channel.read(dest)
-                    if (n < 0) throw IOException("Unexpected EOF in staged audio")
+                file.seek(0L)
+                val buf = ByteArray(READ_CHUNK_BYTES)
+                var remaining = size
+                try {
+                    while (remaining > 0) {
+                        if (revoked.get()) throw IOException("Audio revoked")
+                        val n = file.read(buf, 0, minOf(buf.size, remaining))
+                        if (n < 0) throw IOException("Unexpected EOF in staged audio")
+                        if (n > 0) {
+                            writeChunk(buf, n)
+                            remaining -= n
+                        }
+                    }
+                } finally {
+                    Arrays.fill(buf, 0.toByte())
                 }
             } else {
                 for (i in chunks.indices) {
                     if (revoked.get()) throw IOException("Audio revoked")
                     val chunk = chunks[i]
-                    dest.put(chunk)
+                    writeChunk(chunk, chunk.size)
                     Arrays.fill(chunk, 0.toByte())
                 }
                 chunks.clear()
@@ -560,12 +556,10 @@ internal class AudioBuffer private constructor(
         private const val CACHE_SPACE_CHECK_INTERVAL_BYTES = 1024 * 1024
         private const val POLL_SLICE_MS = 500L
         private const val READ_CHUNK_BYTES = 16_384
-        private const val MAX_READER_THREADS = 4
-
         private val readerThreadIds = AtomicInteger(0)
         private val readerExecutor = ThreadPoolExecutor(
             0,
-            MAX_READER_THREADS,
+            Int.MAX_VALUE,
             30L,
             TimeUnit.SECONDS,
             SynchronousQueue(),
@@ -574,7 +568,6 @@ internal class AudioBuffer private constructor(
                     isDaemon = true
                 }
             },
-            ThreadPoolExecutor.AbortPolicy(),
         )
 
         internal fun forTesting(

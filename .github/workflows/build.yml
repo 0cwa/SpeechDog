@@ -141,7 +141,8 @@ jobs:
               echo "workflow_dispatch signing is restricted to refs/heads/main (got $GITHUB_REF)" >&2
               exit 1
             fi
-            if [ -n "$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")" ]; then
+            remote_refs=$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
+            if [ -n "$remote_refs" ]; then
               echo "Remote tag $RELEASE_TAG already exists; refusing workflow_dispatch on an existing tag" >&2
               exit 1
             fi
@@ -267,7 +268,7 @@ jobs:
           fi
           verify_remote_tag() {
             local remote_refs peeled_sha direct_sha resolved_sha
-            remote_refs=$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
+            remote_refs=$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}") || return 1
             if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
               if [ -n "$remote_refs" ]; then
                 echo "Remote tag $RELEASE_TAG already exists; refusing workflow_dispatch draft release" >&2
@@ -318,6 +319,5 @@ jobs:
           PY
               [ -n "$draft_id" ] && gh api -X DELETE "repos/${GH_REPO}/releases/${draft_id}" || true
             done
-            gh release delete "$RELEASE_TAG" --yes >/dev/null 2>&1 || true
             exit 1
           fi
