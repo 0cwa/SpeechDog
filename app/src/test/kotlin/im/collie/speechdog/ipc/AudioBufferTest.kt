@@ -12,6 +12,8 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -330,6 +332,179 @@ class AudioBufferTest {
             assertEquals(emptyList<String>(), cacheDir.list()?.toList().orEmpty())
         } finally {
             cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun blockingReadCannotHoldAudioBufferPastStallDeadline() {
+        val releaseBlockedRead = CountDownLatch(1)
+        val readerEntered = CountDownLatch(1)
+        val readerExited = CountDownLatch(1)
+        val closed = AtomicBoolean(false)
+        val buffer = AudioBuffer.forTesting(
+            ops = object : AudioBuffer.DescriptorOps {
+                override val statSize: Long = -1L
+                override fun currentOffset(): Long = 0L
+                override fun pollReadable(sliceMs: Int): Boolean = true
+                override fun readChunk(buffer: ByteArray): Int {
+                    readerEntered.countDown()
+                    try {
+                        // Simulate a kernel read() that ignores thread interruption until releaseBlockedRead opens.
+                        while (!releaseBlockedRead.await(50, TimeUnit.MILLISECONDS)) {
+                            // Keep waiting even if interrupted.
+                        }
+                    } catch (_: InterruptedException) {
+                        while (releaseBlockedRead.count > 0L) {
+                            try {
+                                releaseBlockedRead.await(50, TimeUnit.MILLISECONDS)
+                            } catch (_: InterruptedException) {
+                            }
+                        }
+                    } finally {
+                        readerExited.countDown()
+                    }
+                    return -1
+                }
+
+                override fun checkError() {}
+                override fun close() {
+                    closed.set(true)
+                }
+            },
+            stallTimeoutMs = 150L,
+            totalTimeoutMs = 2_000L,
+        )
+        try {
+            val startNs = System.nanoTime()
+            try {
+                buffer.read()
+                fail("Expected stall timeout from blocking read()")
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty().contains("stalled"))
+            }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            assertTrue("read() took too long: ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue("Reader must have entered blocking readChunk", readerEntered.await(1, TimeUnit.SECONDS))
+            assertTrue("Descriptor copy must be closed on stall timeout", closed.get())
+        } finally {
+            releaseBlockedRead.countDown()
+            assertTrue(readerExited.await(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun blockingReadAfterProgressCannotHoldAudioBufferPastTotalDeadline() {
+        val releaseBlockedRead = CountDownLatch(1)
+        val readerExited = CountDownLatch(1)
+        val closed = AtomicBoolean(false)
+        val reads = AtomicInteger(0)
+        val buffer = AudioBuffer.forTesting(
+            ops = object : AudioBuffer.DescriptorOps {
+                override val statSize: Long = -1L
+                override fun currentOffset(): Long = 0L
+                override fun pollReadable(sliceMs: Int): Boolean = true
+                override fun readChunk(buffer: ByteArray): Int {
+                    val call = reads.getAndIncrement()
+                    if (call < 3) {
+                        Thread.sleep(60L)
+                        buffer[0] = 0x2A
+                        return 1
+                    }
+                    try {
+                        while (releaseBlockedRead.count > 0L) {
+                            try {
+                                releaseBlockedRead.await(50, TimeUnit.MILLISECONDS)
+                            } catch (_: InterruptedException) {
+                            }
+                        }
+                    } finally {
+                        readerExited.countDown()
+                    }
+                    return -1
+                }
+
+                override fun checkError() {}
+                override fun close() {
+                    closed.set(true)
+                }
+            },
+            stallTimeoutMs = 200L,
+            totalTimeoutMs = 300L,
+        )
+        try {
+            val startNs = System.nanoTime()
+            try {
+                buffer.read()
+                fail("Expected total deadline timeout from blocking read()")
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty().contains("deadline"))
+            }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            assertTrue("read() took too long: ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue("Expected initial chunks before blocking", reads.get() >= 3)
+            assertTrue("Descriptor copy must be closed on total timeout", closed.get())
+        } finally {
+            releaseBlockedRead.countDown()
+            assertTrue(readerExited.await(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun closeUnblocksAudioBufferImmediatelyWhenReaderIsStuck() {
+        val releaseBlockedRead = CountDownLatch(1)
+        val readerEntered = CountDownLatch(1)
+        val readerExited = CountDownLatch(1)
+        val closed = AtomicBoolean(false)
+        val buffer = AudioBuffer.forTesting(
+            ops = object : AudioBuffer.DescriptorOps {
+                override val statSize: Long = -1L
+                override fun currentOffset(): Long = 0L
+                override fun pollReadable(sliceMs: Int): Boolean = true
+                override fun readChunk(buffer: ByteArray): Int {
+                    readerEntered.countDown()
+                    try {
+                        while (releaseBlockedRead.count > 0L) {
+                            try {
+                                releaseBlockedRead.await(50, TimeUnit.MILLISECONDS)
+                            } catch (_: InterruptedException) {
+                            }
+                        }
+                    } finally {
+                        readerExited.countDown()
+                    }
+                    return -1
+                }
+
+                override fun checkError() {}
+                override fun close() {
+                    closed.set(true)
+                }
+            },
+            stallTimeoutMs = 10_000L,
+            totalTimeoutMs = 20_000L,
+        )
+        val closer = Thread {
+            if (readerEntered.await(2, TimeUnit.SECONDS)) {
+                Thread.sleep(40L)
+                buffer.close()
+            }
+        }
+        closer.start()
+        try {
+            val startNs = System.nanoTime()
+            try {
+                buffer.read()
+                fail("Expected revocation IOException on close()")
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty().contains("revoked"))
+            }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            assertTrue("close() did not unblock read() promptly: ${elapsedMs}ms", elapsedMs < 2_000L)
+            assertTrue(closed.get())
+        } finally {
+            closer.join(2_000L)
+            releaseBlockedRead.countDown()
+            assertTrue(readerExited.await(2, TimeUnit.SECONDS))
         }
     }
 }

@@ -4,7 +4,6 @@
  */
 package im.collie.speechdog.ipc
 
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SharedMemory
 import android.system.ErrnoException
@@ -19,8 +18,16 @@ import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.util.Arrays
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Sequential, request-scoped audio transfer into sealed read-only SharedMemory.
@@ -29,177 +36,406 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Unsized streams (pipes/sockets) buffer up to 512 KiB in small chunks and spill to an
  * immediately-unlinked private temp file in [cacheDir] when larger, avoiding a 32 MiB Dalvik
  * heap allocation alongside the 32 MiB [SharedMemory] region. Enforces both stall and total
- * read deadlines so a stalled caller pipe cannot pin the global session slot.
+ * read deadlines on a bounded daemon reader executor without mutating shared `O_NONBLOCK`
+ * open-file-description flags, so a stalled caller pipe or stuck `read()` cannot pin the
+ * global session slot.
  */
-internal class AudioBuffer(
-    private val source: ParcelFileDescriptor,
+internal class AudioBuffer private constructor(
+    private val ops: DescriptorOps,
     private val cacheDir: File? = null,
     private val stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
     private val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : AutoCloseable {
+    constructor(
+        source: ParcelFileDescriptor,
+        cacheDir: File? = null,
+        stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
+        totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
+    ) : this(
+        ops = PfdDescriptorOps(source),
+        cacheDir = cacheDir,
+        stallTimeoutMs = stallTimeoutMs,
+        totalTimeoutMs = totalTimeoutMs,
+    )
+
     private val revoked = AtomicBoolean(false)
+    private val sourceClosed = AtomicBoolean(false)
+    private val stateLock = ReentrantLock()
+    private val stateChanged = stateLock.newCondition()
+    private val bufferLock = Any()
+
+    @Volatile
+    private var readerThread: Thread? = null
+    private var readerFinished = false
+    private var readerError: Throwable? = null
+    private var activeStaging: StagingBuffer? = null
+    private var activeWritable: ByteBuffer? = null
+    private var activeMemory: SharedMemory? = null
+    private var resultMemory: SharedMemory? = null
+    private var disposed = false
 
     @Throws(IOException::class)
     fun read(): SharedMemory {
-        val statSize = source.statSize
-        var memory: SharedMemory? = null
-        try {
-            source.use { pfd ->
-                val fd = pfd.fileDescriptor
-                val originalFlags = getFileFlags(pfd)
-                val addedNonBlocking = (originalFlags and OsConstants.O_NONBLOCK) == 0
-                if (addedNonBlocking) {
-                    setFileFlags(pfd, originalFlags or OsConstants.O_NONBLOCK)
-                }
-                try {
-                    val plan = resolveReadPlan(statSize) { Os.lseek(fd, 0L, OsConstants.SEEK_CUR) }
-                    val pollFds = arrayOf(
-                        StructPollfd().apply {
-                            this.fd = fd
-                            this.events = OsConstants.POLLIN.toShort()
-                        },
+        if (revoked.get()) {
+            closeSourceOnce()
+            throw IOException("Audio revoked")
+        }
+        val startNs = nanoTime()
+        val lastProgressNs = AtomicLong(startNs)
+        val totalDeadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(totalTimeoutMs)
+        val stallTimeoutNs = TimeUnit.MILLISECONDS.toNanos(stallTimeoutMs)
+
+        val readerTask = Runnable {
+            readerThread = Thread.currentThread()
+            var localErr: Throwable? = null
+            try {
+                if (revoked.get()) throw IOException("Audio revoked")
+                val statSize = ops.statSize
+                val plan = resolveReadPlan(statSize) { ops.currentOffset() }
+                when (plan) {
+                    is ReadPlan.KnownSize -> readKnownSize(
+                        expectedSize = plan.expectedBytes,
+                        totalDeadlineNs = totalDeadlineNs,
+                        lastProgressNs = lastProgressNs,
                     )
-                    val pollSlice: (Int) -> Boolean = { sliceMs -> pollOnce(pollFds, sliceMs) }
-                    val readChunk: (ByteArray) -> Int = { buf -> readFdNonBlocking(fd, buf) }
-                    memory = when (plan) {
-                        is ReadPlan.KnownSize -> readKnownSize(
-                            expectedSize = plan.expectedBytes,
-                            pollSlice = pollSlice,
-                            readChunk = readChunk,
-                        )
-                        ReadPlan.Streaming -> readUnknownSize(
-                            pollSlice = pollSlice,
-                            readChunk = readChunk,
-                        )
+                    ReadPlan.Streaming -> readUnknownSize(
+                        totalDeadlineNs = totalDeadlineNs,
+                        lastProgressNs = lastProgressNs,
+                    )
+                }
+                if (revoked.get()) throw IOException("Audio revoked")
+                ops.checkError()
+                synchronized(bufferLock) {
+                    if (disposed || revoked.get()) throw IOException("Audio revoked")
+                    val created = activeMemory ?: throw IOException("Empty audio")
+                    activeMemory = null
+                    resultMemory = created
+                }
+            } catch (e: ErrnoException) {
+                localErr = IOException("Cannot create audio buffer", e)
+            } catch (t: Throwable) {
+                localErr = t
+            } finally {
+                readerThread = null
+                Thread.interrupted()
+                if (localErr != null) {
+                    disposeActiveBuffers()
+                }
+                stateLock.withLock {
+                    readerError = localErr
+                    readerFinished = true
+                    stateChanged.signalAll()
+                }
+            }
+        }
+
+        try {
+            try {
+                readerExecutor.execute(readerTask)
+            } catch (e: RejectedExecutionException) {
+                throw IOException("Audio reader busy", e)
+            }
+
+            stateLock.withLock {
+                while (true) {
+                    if (readerFinished) {
+                        val err = readerError
+                        if (err != null) {
+                            throw (err as? IOException ?: IOException("Cannot create audio buffer", err))
+                        }
+                        if (revoked.get()) throw IOException("Audio revoked")
+                        break
                     }
                     if (revoked.get()) throw IOException("Audio revoked")
-                    pfd.checkError()
-                } finally {
-                    if (addedNonBlocking) {
-                        try {
-                            setFileFlags(pfd, originalFlags)
-                        } catch (_: Throwable) {
-                        }
+                    val nowNs = nanoTime()
+                    val totalRemainingNs = totalDeadlineNs - nowNs
+                    if (totalRemainingNs <= 0L) throw IOException("Audio read deadline exceeded")
+                    val stallRemainingNs = lastProgressNs.get() + stallTimeoutNs - nowNs
+                    if (stallRemainingNs <= 0L) throw IOException("Audio stream stalled")
+                    val waitNs = minOf(totalRemainingNs, stallRemainingNs)
+                    try {
+                        stateChanged.awaitNanos(waitNs)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw IOException("Audio read interrupted", e)
                     }
                 }
             }
-            val result = memory ?: throw IOException("Empty audio")
-            if (!result.setProtect(OsConstants.PROT_READ) || revoked.get()) {
-                throw IOException("Audio revoked or sealing failed")
+
+            val finalMemory = synchronized(bufferLock) {
+                if (disposed || revoked.get()) null else resultMemory.also { resultMemory = null }
+            } ?: throw IOException("Audio revoked")
+            var sealed = false
+            try {
+                if (!finalMemory.setProtect(OsConstants.PROT_READ) || revoked.get()) {
+                    throw IOException("Audio revoked or sealing failed")
+                }
+                sealed = true
+                return finalMemory
+            } finally {
+                if (!sealed) {
+                    try {
+                        finalMemory.close()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
-            memory = null
-            return result
-        } catch (e: ErrnoException) {
-            throw IOException("Cannot create audio buffer", e)
+        } catch (t: Throwable) {
+            abortTransfer()
+            throw t
         } finally {
-            memory?.close()
+            closeSourceOnce()
         }
     }
 
     @Throws(IOException::class)
     private fun readKnownSize(
         expectedSize: Int,
-        pollSlice: (Int) -> Boolean,
-        readChunk: (ByteArray) -> Int,
-    ): SharedMemory {
+        totalDeadlineNs: Long,
+        lastProgressNs: AtomicLong,
+    ) {
         val memory = SharedMemory.create("speechdog-audio", expectedSize)
-        var returned = false
-        try {
-            val writable = memory.mapReadWrite()
+        val writable = try {
+            memory.mapReadWrite()
+        } catch (t: Throwable) {
             try {
-                readBoundedKnownSize(
-                    expectedSize = expectedSize,
-                    stallTimeoutMs = stallTimeoutMs,
-                    totalTimeoutMs = totalTimeoutMs,
-                    revoked = revoked,
-                    sink = writable,
-                    pollSlice = pollSlice,
-                    readChunk = readChunk,
-                )
-            } finally {
-                SharedMemory.unmap(writable)
+                memory.close()
+            } catch (_: Throwable) {
             }
-            returned = true
-            return memory
-        } finally {
-            if (!returned) memory.close()
+            throw t
+        }
+        synchronized(bufferLock) {
+            if (disposed || revoked.get()) {
+                try {
+                    SharedMemory.unmap(writable)
+                } catch (_: Throwable) {
+                }
+                try {
+                    memory.close()
+                } catch (_: Throwable) {
+                }
+                throw IOException("Audio revoked")
+            }
+            activeMemory = memory
+            activeWritable = writable
+        }
+        var size = 0
+        readLoop(
+            stallTimeoutMs = stallTimeoutMs,
+            totalDeadlineNs = totalDeadlineNs,
+            revoked = revoked,
+            nanoTime = nanoTime,
+            lastProgressNs = lastProgressNs,
+            pollSlice = ops::pollReadable,
+            readChunk = ops::readChunk,
+        ) { chunk, count ->
+            synchronized(bufferLock) {
+                if (disposed || revoked.get()) throw IOException("Audio revoked")
+                if (count > expectedSize - size) throw IOException("Audio exceeds declared size")
+                writable.put(chunk, 0, count)
+                size += count
+            }
+        }
+        if (size != expectedSize) throw IOException("Audio truncated before declared size")
+        synchronized(bufferLock) {
+            if (disposed || revoked.get()) throw IOException("Audio revoked")
+            activeWritable = null
+            SharedMemory.unmap(writable)
         }
     }
 
     @Throws(IOException::class)
     private fun readUnknownSize(
-        pollSlice: (Int) -> Boolean,
-        readChunk: (ByteArray) -> Int,
-    ): SharedMemory {
+        totalDeadlineNs: Long,
+        lastProgressNs: AtomicLong,
+    ) {
         val staging = StagingBuffer(cacheDir)
-        var memory: SharedMemory? = null
-        try {
-            streamToStaging(
-                staging = staging,
-                stallTimeoutMs = stallTimeoutMs,
-                totalTimeoutMs = totalTimeoutMs,
-                revoked = revoked,
-                pollSlice = pollSlice,
-                readChunk = readChunk,
-            )
-            val total = staging.size
-            if (total == 0) throw IOException("Empty audio")
-            val created = SharedMemory.create("speechdog-audio", total)
-            memory = created
-            val writable = created.mapReadWrite()
+        synchronized(bufferLock) {
+            if (disposed || revoked.get()) {
+                staging.close()
+                throw IOException("Audio revoked")
+            }
+            activeStaging = staging
+        }
+        readLoop(
+            stallTimeoutMs = stallTimeoutMs,
+            totalDeadlineNs = totalDeadlineNs,
+            revoked = revoked,
+            nanoTime = nanoTime,
+            lastProgressNs = lastProgressNs,
+            pollSlice = ops::pollReadable,
+            readChunk = ops::readChunk,
+        ) { chunk, count ->
+            synchronized(bufferLock) {
+                if (disposed || revoked.get()) throw IOException("Audio revoked")
+                staging.write(chunk, 0, count)
+            }
+        }
+        val total = synchronized(bufferLock) {
+            if (disposed || revoked.get()) throw IOException("Audio revoked")
+            staging.size
+        }
+        if (total == 0) throw IOException("Empty audio")
+        val created = SharedMemory.create("speechdog-audio", total)
+        val writable = try {
+            created.mapReadWrite()
+        } catch (t: Throwable) {
             try {
-                staging.copyTo(writable, revoked)
-            } finally {
-                SharedMemory.unmap(writable)
+                created.close()
+            } catch (_: Throwable) {
             }
-            val result = created
-            memory = null
-            return result
-        } finally {
+            throw t
+        }
+        synchronized(bufferLock) {
+            if (disposed || revoked.get()) {
+                try {
+                    SharedMemory.unmap(writable)
+                } catch (_: Throwable) {
+                }
+                try {
+                    created.close()
+                } catch (_: Throwable) {
+                }
+                throw IOException("Audio revoked")
+            }
+            activeMemory = created
+            activeWritable = writable
+        }
+        synchronized(bufferLock) {
+            if (disposed || revoked.get()) throw IOException("Audio revoked")
+            staging.copyTo(writable, revoked)
+        }
+        synchronized(bufferLock) {
+            if (disposed || revoked.get()) throw IOException("Audio revoked")
+            activeWritable = null
+            SharedMemory.unmap(writable)
+            activeStaging = null
             staging.close()
-            memory?.close()
         }
     }
 
-    @Throws(IOException::class)
-    private fun pollOnce(pollFds: Array<StructPollfd>, sliceMs: Int): Boolean {
-        pollFds[0].revents = 0
-        val ready = try {
-            Os.poll(pollFds, sliceMs)
-        } catch (e: ErrnoException) {
-            if (e.errno == OsConstants.EINTR) return false
-            throw IOException("Audio poll failed", e)
-        }
-        if (ready > 0) {
-            val revents = pollFds[0].revents.toInt()
-            if ((revents and OsConstants.POLLNVAL) != 0) {
-                throw IOException("Invalid audio descriptor")
+    private fun closeSourceOnce() {
+        if (sourceClosed.compareAndSet(false, true)) {
+            try {
+                ops.close()
+            } catch (_: Throwable) {
             }
-            return true
         }
-        return false
     }
 
-    @Throws(IOException::class)
-    private fun readFdNonBlocking(fd: FileDescriptor, buffer: ByteArray): Int =
+    private fun disposeActiveBuffers() {
+        val stagingToClose: StagingBuffer?
+        val writableToUnmap: ByteBuffer?
+        val memoryToClose: SharedMemory?
+        val resultToClose: SharedMemory?
+        synchronized(bufferLock) {
+            disposed = true
+            stagingToClose = activeStaging
+            activeStaging = null
+            writableToUnmap = activeWritable
+            activeWritable = null
+            memoryToClose = activeMemory
+            activeMemory = null
+            resultToClose = resultMemory
+            resultMemory = null
+        }
         try {
-            val n = Os.read(fd, buffer, 0, buffer.size)
-            if (n == 0) -1 else n
-        } catch (e: ErrnoException) {
-            if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) {
-                RETRY_READ
-            } else {
-                throw IOException("Audio read failed", e)
-            }
-        } catch (_: InterruptedIOException) {
-            RETRY_READ
+            stagingToClose?.close()
+        } catch (_: Throwable) {
         }
+        if (writableToUnmap != null) {
+            try {
+                SharedMemory.unmap(writableToUnmap)
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            memoryToClose?.close()
+        } catch (_: Throwable) {
+        }
+        try {
+            resultToClose?.close()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun abortTransfer() {
+        revoked.set(true)
+        readerThread?.interrupt()
+        closeSourceOnce()
+        disposeActiveBuffers()
+        stateLock.withLock {
+            stateChanged.signalAll()
+        }
+    }
 
     override fun close() {
-        revoked.set(true)
-        try {
-            source.close()
-        } catch (_: Throwable) {
+        abortTransfer()
+    }
+
+    internal interface DescriptorOps : AutoCloseable {
+        val statSize: Long
+        fun currentOffset(): Long
+        fun pollReadable(sliceMs: Int): Boolean
+        fun readChunk(buffer: ByteArray): Int
+        fun checkError()
+    }
+
+    private class PfdDescriptorOps(
+        private val pfd: ParcelFileDescriptor,
+    ) : DescriptorOps {
+        private val fd: FileDescriptor = pfd.fileDescriptor
+        private val pollFds = arrayOf(
+            StructPollfd().apply {
+                this.fd = this@PfdDescriptorOps.fd
+                this.events = OsConstants.POLLIN.toShort()
+            },
+        )
+
+        override val statSize: Long
+            get() = pfd.statSize
+
+        override fun currentOffset(): Long = Os.lseek(fd, 0L, OsConstants.SEEK_CUR)
+
+        override fun pollReadable(sliceMs: Int): Boolean {
+            pollFds[0].revents = 0
+            val ready = try {
+                Os.poll(pollFds, sliceMs)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR) return false
+                throw IOException("Audio poll failed", e)
+            }
+            if (ready > 0) {
+                val revents = pollFds[0].revents.toInt()
+                if ((revents and OsConstants.POLLNVAL) != 0) {
+                    throw IOException("Invalid audio descriptor")
+                }
+                return true
+            }
+            return false
+        }
+
+        override fun readChunk(buffer: ByteArray): Int =
+            try {
+                val n = Os.read(fd, buffer, 0, buffer.size)
+                if (n == 0) -1 else n
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) {
+                    RETRY_READ
+                } else {
+                    throw IOException("Audio read failed", e)
+                }
+            } catch (_: InterruptedIOException) {
+                RETRY_READ
+            }
+
+        override fun checkError() {
+            pfd.checkError()
+        }
+
+        override fun close() {
+            pfd.close()
         }
     }
 
@@ -324,25 +560,36 @@ internal class AudioBuffer(
         private const val CACHE_SPACE_CHECK_INTERVAL_BYTES = 1024 * 1024
         private const val POLL_SLICE_MS = 500L
         private const val READ_CHUNK_BYTES = 16_384
+        private const val MAX_READER_THREADS = 4
 
-        @Throws(IOException::class)
-        private fun getFileFlags(pfd: ParcelFileDescriptor): Int =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Os.fcntlInt(pfd.fileDescriptor, OsConstants.F_GETFL, 0)
-            } else {
-                val flags = WorkerLease.nativeGetFlags(pfd.fd)
-                if (flags < 0) throw IOException("Cannot inspect audio descriptor flags")
-                flags
-            }
+        private val readerThreadIds = AtomicInteger(0)
+        private val readerExecutor = ThreadPoolExecutor(
+            0,
+            MAX_READER_THREADS,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue(),
+            ThreadFactory { runnable ->
+                Thread(runnable, "speechdog-audio-reader-${readerThreadIds.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
 
-        @Throws(IOException::class)
-        private fun setFileFlags(pfd: ParcelFileDescriptor, flags: Int) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Os.fcntlInt(pfd.fileDescriptor, OsConstants.F_SETFL, flags)
-            } else if (WorkerLease.nativeSetFlags(pfd.fd, flags) < 0) {
-                throw IOException("Cannot configure non-blocking audio descriptor")
-            }
-        }
+        internal fun forTesting(
+            ops: DescriptorOps,
+            cacheDir: File? = null,
+            stallTimeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS,
+            totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
+            nanoTime: () -> Long = System::nanoTime,
+        ): AudioBuffer = AudioBuffer(
+            ops = ops,
+            cacheDir = cacheDir,
+            stallTimeoutMs = stallTimeoutMs,
+            totalTimeoutMs = totalTimeoutMs,
+            nanoTime = nanoTime,
+        )
 
         @Throws(IOException::class)
         internal fun resolveReadPlan(statSize: Long, currentOffset: () -> Long): ReadPlan {
@@ -383,17 +630,15 @@ internal class AudioBuffer(
         @Throws(IOException::class)
         private inline fun readLoop(
             stallTimeoutMs: Long,
-            totalTimeoutMs: Long,
+            totalDeadlineNs: Long,
             revoked: AtomicBoolean,
             noinline nanoTime: () -> Long,
+            lastProgressNs: AtomicLong,
             noinline pollSlice: (Int) -> Boolean,
             readChunk: (ByteArray) -> Int,
             onChunk: (ByteArray, Int) -> Unit,
         ) {
             val chunk = ByteArray(READ_CHUNK_BYTES)
-            val startNs = nanoTime()
-            val totalDeadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(totalTimeoutMs)
-            var stallStartNs = startNs
             try {
                 while (!revoked.get()) {
                     awaitReadableWithPoll(
@@ -401,7 +646,7 @@ internal class AudioBuffer(
                         totalDeadlineNs = totalDeadlineNs,
                         revoked = revoked,
                         nanoTime = nanoTime,
-                        stallStartNs = stallStartNs,
+                        stallStartNs = lastProgressNs.get(),
                         pollSlice = pollSlice,
                     )
                     val count = readChunk(chunk)
@@ -410,7 +655,7 @@ internal class AudioBuffer(
                     if (count == 0) continue
                     if (revoked.get()) throw IOException("Audio revoked")
                     onChunk(chunk, count)
-                    stallStartNs = nanoTime()
+                    lastProgressNs.set(nanoTime())
                 }
                 if (revoked.get()) throw IOException("Audio revoked")
             } finally {
@@ -430,11 +675,13 @@ internal class AudioBuffer(
             readChunk: (ByteArray) -> Int,
         ) {
             var size = 0
+            val startNs = nanoTime()
             readLoop(
                 stallTimeoutMs = stallTimeoutMs,
-                totalTimeoutMs = totalTimeoutMs,
+                totalDeadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(totalTimeoutMs),
                 revoked = revoked,
                 nanoTime = nanoTime,
+                lastProgressNs = AtomicLong(startNs),
                 pollSlice = pollSlice,
                 readChunk = readChunk,
             ) { chunk, count ->
@@ -480,11 +727,13 @@ internal class AudioBuffer(
             pollSlice: (Int) -> Boolean = { true },
             readChunk: (ByteArray) -> Int,
         ) {
+            val startNs = nanoTime()
             readLoop(
                 stallTimeoutMs = stallTimeoutMs,
-                totalTimeoutMs = totalTimeoutMs,
+                totalDeadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(totalTimeoutMs),
                 revoked = revoked,
                 nanoTime = nanoTime,
+                lastProgressNs = AtomicLong(startNs),
                 pollSlice = pollSlice,
                 readChunk = readChunk,
             ) { chunk, count ->

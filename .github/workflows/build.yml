@@ -120,6 +120,7 @@ jobs:
         (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/speechdog-v'))))
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: write
     env:
@@ -140,6 +141,10 @@ jobs:
               echo "workflow_dispatch signing is restricted to refs/heads/main (got $GITHUB_REF)" >&2
               exit 1
             fi
+            if [ -n "$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")" ]; then
+              echo "Remote tag $RELEASE_TAG already exists; refusing workflow_dispatch on an existing tag" >&2
+              exit 1
+            fi
           elif [ "$GITHUB_EVENT_NAME" = push ]; then
             case "$GITHUB_REF" in
               "refs/tags/v$VERSION"|"refs/tags/speechdog-v$VERSION") ;;
@@ -148,6 +153,14 @@ jobs:
                 exit 1
                 ;;
             esac
+            remote_refs=$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
+            peeled_sha=$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${RELEASE_TAG}^{}" '$2 == ref { print $1 }')
+            direct_sha=$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${RELEASE_TAG}" '$2 == ref { print $1 }')
+            resolved_sha="${peeled_sha:-$direct_sha}"
+            if [ -z "$resolved_sha" ] || [ "$resolved_sha" != "$GITHUB_SHA" ]; then
+              echo "Remote tag $RELEASE_TAG resolved to '$resolved_sha', expected $GITHUB_SHA" >&2
+              exit 1
+            fi
           else
             echo "Unsupported release event: $GITHUB_EVENT_NAME" >&2
             exit 1
@@ -252,14 +265,59 @@ jobs:
             echo "Release notes file not found for version $VERSION" >&2
             exit 1
           fi
-          remote_refs=$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
-          if [ -n "$remote_refs" ]; then
+          verify_remote_tag() {
+            local remote_refs peeled_sha direct_sha resolved_sha
+            remote_refs=$(git ls-remote origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              if [ -n "$remote_refs" ]; then
+                echo "Remote tag $RELEASE_TAG already exists; refusing workflow_dispatch draft release" >&2
+                return 1
+              fi
+              return 0
+            fi
             peeled_sha=$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${RELEASE_TAG}^{}" '$2 == ref { print $1 }')
             direct_sha=$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${RELEASE_TAG}" '$2 == ref { print $1 }')
-            existing_sha="${peeled_sha:-$direct_sha}"
-            if [ -z "$existing_sha" ] || [ "$existing_sha" != "$GITHUB_SHA" ]; then
-              echo "Remote tag $RELEASE_TAG already exists at $existing_sha, expected $GITHUB_SHA" >&2
-              exit 1
+            resolved_sha="${peeled_sha:-$direct_sha}"
+            if [ -z "$resolved_sha" ] || [ "$resolved_sha" != "$GITHUB_SHA" ]; then
+              echo "Remote tag $RELEASE_TAG resolved to '$resolved_sha', expected $GITHUB_SHA" >&2
+              return 1
             fi
+          }
+
+          verify_remote_tag
+          release_notes="$RUNNER_TEMP/release-notes.md"
+          trap 'rm -f "$release_notes"' EXIT
+          cp "$notes" "$release_notes"
+          printf '\n\nVerified commit: `%s`\n' "$GITHUB_SHA" >> "$release_notes"
+          draft_url=$(gh release create "$RELEASE_TAG" dist/* --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$release_notes")
+          if ! verify_remote_tag; then
+            echo "Remote tag $RELEASE_TAG changed while creating draft release; deleting draft" >&2
+            DRAFT_URL="$draft_url" python3 - <<'PY' | while IFS= read -r draft_id; do
+          import json
+          import os
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(
+              ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases?per_page=20"],
+              text=True,
+          )
+          rels = json.loads(raw)
+          url = os.environ["DRAFT_URL"].strip()
+          tag = os.environ["RELEASE_TAG"]
+          sha = os.environ["GITHUB_SHA"]
+          matches = [r["id"] for r in rels if r.get("draft") and r.get("html_url") == url]
+          if not matches:
+              matches = [
+                  r["id"]
+                  for r in rels
+                  if r.get("draft") and r.get("tag_name") == tag and r.get("target_commitish") == sha
+              ]
+          for draft_id in matches:
+              print(draft_id)
+          PY
+              [ -n "$draft_id" ] && gh api -X DELETE "repos/${GH_REPO}/releases/${draft_id}" || true
+            done
+            gh release delete "$RELEASE_TAG" --yes >/dev/null 2>&1 || true
+            exit 1
           fi
-          gh release create "$RELEASE_TAG" dist/* --draft --target "$GITHUB_SHA" --title "$VERSION" --notes-file "$notes"
