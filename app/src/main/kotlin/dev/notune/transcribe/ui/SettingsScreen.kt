@@ -57,6 +57,7 @@ fun SettingsScreen(activity: MainActivity) {
                 Choice(stringResource(R.string.theme_light), null, theme == Settings.Theme.LIGHT) { settings.theme.value = Settings.Theme.LIGHT }
                 Choice(stringResource(R.string.theme_dark), null, theme == Settings.Theme.DARK) { settings.theme.value = Settings.Theme.DARK }
             }
+            SwitchRow(stringResource(R.string.pure_black), stringResource(R.string.pure_black_text), null, settings.pureBlack)
         }
     }
 }

@@ -3,20 +3,18 @@
 1. Raise `app.versionName` and `app.versionCode` in `gradle.properties`.
 2. Describe the changes in `fastlane/metadata/android/<language>/changelogs/<versionCode>.txt` (at most 500 characters).
 3. For more than that, write `docs/release-notes/<versionName>.md`. It becomes the text of the GitHub release; without it, the English changelog is used.
-4. Push to `main`.
+4. Land those changes on `main`, then push a matching version tag (`v<versionName>` or `speechdog-v<versionName>`) pointing to a commit on `main`.
 
-If there is no tag for the new version name yet, the workflow `.github/workflows/build.yml` tests the app, builds and signs it, and creates the tag and a GitHub release with
+The workflow `.github/workflows/build.yml` tests the app, verifies that the tagged commit is an ancestor of `origin/main`, builds and signs `:app:assembleFdroidRelease`, verifies the APK signer certificate and permissions, verifies that the remote tag resolves to `GITHUB_SHA` both before and immediately after creating the draft release, records the verified commit SHA in the release notes, and publishes a **draft** GitHub release with:
 
-- `offline-voice-input-<version>.aab` for Google Play,
-- `offline-voice-input-<version>.apk` with the speech model,
-- `offline-voice-input-<version>-fdroid.apk`, the edition for F-Droid, without a model. Keep `fdroid` in the name: the Obtainium link in the README tells the two APKs apart by it,
+- `speechdog-<version>.apk`, the signed F-Droid edition APK,
 - `SHA256SUMS`.
 
-To try the signed files first, push to a branch whose name starts with `release/`. The workflow does the same there, but keeps the files as an artifact of the run (`signed`) and publishes nothing.
+To test a signed build before tagging, run `workflow_dispatch` manually on `refs/heads/main` with `create_draft_release` set to `false`. The workflow rejects `workflow_dispatch` on any non-`main` ref or when `refs/tags/v<versionName>` already exists remotely, uploads the signed files as the `signed` workflow artifact (retained for 7 days), and publishes no release. Passing `create_draft_release: true` on `main` creates a draft release for `v<versionName>` only if that tag does not exist remotely.
 
-It needs these action secrets: `KEYSTORE_BASE64` (the keystore, `base64 -w0`), `STORE_PASS`, `KEY_ALIAS`, `KEY_PASS`.
+Signing requires the protected `release` GitHub Environment (used by the `release` job; configure it in GitHub Settings to allow only `main` and release tags, with required reviewers) holding these GitHub Actions secrets: `KEYSTORE_BASE64` (the keystore, `base64 -w0`), `STORE_PASS`, `KEY_ALIAS`, `KEY_PASS`, and `RELEASE_CERTIFICATE_SHA256` (mandatory 64-hex SHA-256 certificate digest; builds fail closed if missing or mismatched).
 
-Before anything is published, the workflow checks that the APKs have the certificate of the earlier releases and no internet permission.
+Before any **signed release** artifact (`signed` workflow artifact or draft release asset) is uploaded or published, the workflow verifies that `apksigner verify --print-certs` exits `0` with exactly one signer certificate matching `RELEASE_CERTIFICATE_SHA256` and that the APK has no `INTERNET` permission (the `test` job uploads the debug-signed `debug-apk` artifact separately).
 
 ## Google Play
 

@@ -49,6 +49,7 @@ class Settings(context: Context) {
         { Theme.entries.firstOrNull { it.name == getString("theme", null) } ?: Theme.SYSTEM },
         { putString("theme", it.name) },
     )
+    val pureBlack = switch("pure_black", false)
 
     enum class Theme { SYSTEM, LIGHT, DARK }
 

@@ -87,6 +87,9 @@ class ModelStore(private val context: Context) {
     private fun includedSize(): Long =
         runCatching { context.assets.openFd(INCLUDED_ASSET).use { it.length } }.getOrDefault(0)
 
+    /** Cached model metadata, if already inspected; never starts a worker. */
+    fun cachedInfo(model: InstalledModel): ModelInfo? = infoCache[model.id to model.version]
+
     /** Languages and abilities of a model, read from its header in the isolated worker. */
     suspend fun info(model: InstalledModel): ModelInfo? = withContext(Dispatchers.IO) {
         infoCache[model.id to model.version] ?: runCatching {

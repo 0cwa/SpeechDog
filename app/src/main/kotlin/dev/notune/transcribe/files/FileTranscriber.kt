@@ -15,6 +15,7 @@ import dev.notune.transcribe.engine.EngineException
 import dev.notune.transcribe.engine.TextJoiner
 import dev.notune.transcribe.engine.Vad
 import dev.notune.transcribe.writeSafely
+import im.collie.speechdog.files.BoundedCopy
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -84,7 +85,10 @@ class FileTranscriber(private val context: Context, private val engine: Engine, 
                         }
                     } else {
                         // Some apps hand over a stream. Decoding needs to jump around in it.
-                        it.createInputStream().use { input -> copy.outputStream().use(input::copyTo) }
+                        val ctx = coroutineContext
+                        it.createInputStream().use { input ->
+                            BoundedCopy.copyToFile(input, copy, it.declaredLength) { ctx.ensureActive() }
+                        }
                         AudioDecoder { extractor -> extractor.setDataSource(copy.path) }
                     }
                     decoder.use { transcribe(run, it) }
