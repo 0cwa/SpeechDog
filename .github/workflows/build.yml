@@ -308,12 +308,6 @@ jobs:
           tag = os.environ["RELEASE_TAG"]
           sha = os.environ["GITHUB_SHA"]
           matches = [r["id"] for r in rels if r.get("draft") and r.get("html_url") == url]
-          if not matches:
-              matches = [
-                  r["id"]
-                  for r in rels
-                  if r.get("draft") and r.get("tag_name") == tag and r.get("target_commitish") == sha
-              ]
           for draft_id in matches:
               print(draft_id)
           PY

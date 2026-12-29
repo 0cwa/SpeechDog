@@ -556,10 +556,11 @@ internal class AudioBuffer private constructor(
         private const val CACHE_SPACE_CHECK_INTERVAL_BYTES = 1024 * 1024
         private const val POLL_SLICE_MS = 500L
         private const val READ_CHUNK_BYTES = 16_384
+        private const val MAX_READER_THREADS = 16
         private val readerThreadIds = AtomicInteger(0)
         private val readerExecutor = ThreadPoolExecutor(
             0,
-            Int.MAX_VALUE,
+            MAX_READER_THREADS,
             30L,
             TimeUnit.SECONDS,
             SynchronousQueue(),
@@ -568,6 +569,7 @@ internal class AudioBuffer private constructor(
                     isDaemon = true
                 }
             },
+            ThreadPoolExecutor.AbortPolicy(),
         )
 
         internal fun forTesting(
